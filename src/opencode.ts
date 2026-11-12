@@ -10,7 +10,6 @@ import {
 import { normalizeOpenCodeBaseUrl } from './config'
 import {
   OFFICIAL_TOOL_NAMES,
-  OPENCODE_USER_AGENT,
   encodeChatBody,
   injectChatPrompt,
   injectResponsesPrompt,
@@ -22,11 +21,64 @@ export { normalizeOpenCodeBaseUrl } from './config'
 
 export const OPENCODE_PROVIDER_ID = 'opencode'
 
-// 所有协议 (chat / responses / anthropic) 统一的出站 User-Agent：opencode/latest/2.2.0/desktop
-export const OPENCODE_VERSION = '2.2.0'
+// 所有协议 (chat / responses / anthropic) 统一的出站 User-Agent：opencode/latest/<版本>/cli
+// 版本号动态跟随官方更新接口（zen-free 插件同款做法）：写死的版本会随官方
+// 发版变旧，旧 UA 自 2026-10-26 起被上游回 429。拉不到时用写死兜底 2.2.5。
+export const OPENCODE_VERSION = '2.2.5'
+
+const OPENCODE_VERSION_URL = 'https://opencode.ai/update/api/latest/cli/npm'
+const VERSION_REFRESH_EVERY_MS = 6 * 60 * 60 * 1000
+
+let latestKnownVersion: string | null = null
+let versionCheckedAt = -Infinity
+let versionRefreshInflight: Promise<void> | null = null
+
+export function currentOpenCodeVersion(): string {
+  return latestKnownVersion ?? OPENCODE_VERSION
+}
+
+function isNewerVersion(a: string, b: string): boolean {
+  const x = a.split('.').map(Number)
+  const y = b.split('.').map(Number)
+  for (let i = 0; i < 3; i++) {
+    if (x[i] !== y[i]) return x[i] > y[i]
+  }
+  return false
+}
+
+/** 向官方更新接口问一次最新版（6 小时最多一次，失败静默、保留现值）。
+ *  只接受格式合法且比当前已知版本更新的号，防镜像/脏数据把版本带偏。 */
+export async function refreshOpenCodeVersion(fetcher: typeof fetch): Promise<void> {
+  if (Date.now() - versionCheckedAt < VERSION_REFRESH_EVERY_MS) return
+  if (versionRefreshInflight) return versionRefreshInflight
+  versionRefreshInflight = (async () => {
+    try {
+      const res = await fetcher(`${OPENCODE_VERSION_URL}?current=${encodeURIComponent(currentOpenCodeVersion())}`, {
+        signal: AbortSignal.timeout(3000),
+        redirect: 'error',
+      })
+      if (res.ok) {
+        const version = (await res.json() as { version?: unknown })?.version
+        if (
+          typeof version === 'string' &&
+          /^\d{1,4}\.\d{1,4}\.\d{1,6}$/.test(version) &&
+          isNewerVersion(version, currentOpenCodeVersion())
+        ) {
+          latestKnownVersion = version
+        }
+      }
+    } catch {
+      // 拉不到就继续用已知版本，不影响本次请求
+    } finally {
+      versionCheckedAt = Date.now()
+      versionRefreshInflight = null
+    }
+  })()
+  return versionRefreshInflight
+}
 
 export function opencodeUserAgent(_protocol: 'chat' | 'responses' | 'anthropic' = 'chat'): string {
-  return OPENCODE_USER_AGENT
+  return `opencode/latest/${currentOpenCodeVersion()}/cli`
 }
 // 响应头超时（毫秒）：镜像逐个串行尝试，单个镜像最坏等待。30000ms（30s）足够
 // 一个正常上游返回响应头，又能让挂掉的镜像快速放弃、换下一个出口。
@@ -331,6 +383,33 @@ export function resolveSessionId(clientSessionId: string | undefined, parsed: Re
   return generateOpenCodeId('ses')
 }
 
+// OpenCode 的 trace 头（其 Effect tracer 的 B3 与 W3C 两种形态，zen-free
+// 插件从 2.2.5 抓包确认）：同一会话共用一条 trace，每个请求新开一个 span。
+const SESSION_TRACES = new Map<string, string>()
+const KEEP_SESSION_TRACES = 1000
+
+function randomHex(bytes: number): string {
+  return Array.from(getRandomBytes(bytes), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+export function traceHeadersFor(sessionId: string): { b3: string; traceparent: string } {
+  let trace = SESSION_TRACES.get(sessionId)
+  if (trace) {
+    SESSION_TRACES.delete(sessionId)
+  } else {
+    trace = randomHex(16)
+    if (SESSION_TRACES.size >= KEEP_SESSION_TRACES) {
+      SESSION_TRACES.delete(SESSION_TRACES.keys().next().value as string)
+    }
+  }
+  SESSION_TRACES.set(sessionId, trace)
+  const span = randomHex(8)
+  return {
+    b3: `${trace}-${span}-1-${randomHex(8)}`,
+    traceparent: `00-${trace}-${span}-01`,
+  }
+}
+
 function createRequestHeaders(
   apiKey: string,
   _requestId: string,
@@ -338,19 +417,25 @@ function createRequestHeaders(
   projectId: string,
   protocol: 'chat' | 'responses' | 'anthropic' = 'chat'
 ): Headers {
-  // 对齐 FreeX outboundHeaders：保留 Content-Type/Accept/User-Agent/x-opencode-client
-  // （client 取 genuine-2.2.0 抓包的 desktop，而非 FreeX provider.mjs 仍硬编码的 cli）
-  // 及 x-opencode-session/x-opencode-session-id（两头同值）；删除 x-opencode-request；
+  // 对齐 zen-free 插件抓的 OpenCode 2.2.5 出站头：Content-Type/Accept/
+  // User-Agent/b3/traceparent/x-opencode-client（cli）；会话 ID 同时挂
+  // x-opencode-session、x-opencode-session-id、x-session-affinity、
+  // x-session-id 四个头（同值）；删除 x-opencode-request；
   // x-opencode-project 每请求随机 40 位 hex（同一请求的首发各腿共用；
   // 腿内 429/传输重试时重铸，见 proxyOpenCodeUpstream 的 runLeg）。
+  const trace = traceHeadersFor(sessionId)
   const headers = new Headers({
     'Content-Type': 'application/json',
     Accept: '*/*',
     'User-Agent': opencodeUserAgent(protocol),
-    'x-opencode-client': 'desktop',
+    b3: trace.b3,
+    traceparent: trace.traceparent,
+    'x-opencode-client': 'cli',
     'x-opencode-project': projectId,
     'x-opencode-session': sessionId,
     'x-opencode-session-id': sessionId,
+    'x-session-affinity': sessionId,
+    'x-session-id': sessionId,
   })
   headers.set('Authorization', `Bearer ${apiKey}`)
   return headers
@@ -1156,6 +1241,17 @@ export async function proxyOpenCodeRequest(options: OpenCodeRequestOptions): Pro
   const normalizedOptions: OpenCodeRequestOptions = normalizedBase === options.baseUrl
     ? options
     : { ...options, baseUrl: normalizedBase }
+
+  // 版本号动态跟随只在真正打官方域名时问更新接口（镜像/自建 base 不问），
+  // 且 6 小时最多一次、失败静默。只挂在生产入口上：连通性测试与模型列表
+  // 走 proxyOpenCodeUpstream/fetchOpenCodeModels，不触发额外请求。
+  try {
+    if (new URL(normalizedBase).hostname === 'opencode.ai') {
+      await refreshOpenCodeVersion(options.fetcher ?? fetch)
+    }
+  } catch {
+    // base 非法等情况由后续流程按原样报错，这里不拦
+  }
 
   // zen 的 muse-*-free 家族只在上游 /responses 端点提供服务, chat/completions
   // 对它们崩成 500。这里把请求改写为 Responses 形态并把响应翻译回 chat 格式,

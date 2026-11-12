@@ -1,5 +1,5 @@
 // ============================================================================
-// OpenCode 2.2.0 官方伪装素材 + 请求塑形逻辑
+// OpenCode 2.x 官方伪装素材 + 请求塑形逻辑（指纹版本见 OPENCODE_VERSION）
 //
 // 本文件的「数据段」不是手写的，由 FreeX f4f0af5 的本地副本逐字嵌入生成：
 //   OPENCODE_PROMPT_V2    <- freex-f4f0af5/opencode-prompt-v2.txt
@@ -545,15 +545,16 @@ export const OFFICIAL_TOOLS_2X: Record<string, OfficialToolDefinition> = {
 // 逻辑段
 // --------------------------------------------------------------------------
 
-export const OPENCODE_VERSION = '2.2.0'
+export const OPENCODE_VERSION = '2.2.5'
 
 /** 所有协议 (chat / responses / anthropic) 统一的出站 User-Agent：
- *  channel=latest、opencode=2.2.0、client=desktop；无 provider-utils、无 runtime 段。
- *  （FreeX 57c43c3：fingerprint.json 的 2.x agent 由 2.1.4/cli 变为 2.2.0/desktop；
- *   其 provider.mjs 的 outboundHeaders 仍硬编码 cli，与 genuine-2.2.0-request.json
- *   实测的 x-opencode-client: desktop 不一致——以实测抓包为准，取 desktop。）
+ *  channel=latest、opencode=2.2.5、client=cli；无 provider-utils、无 runtime 段。
+ *  （2026-11-12 改从 magpie 官方插件库 zen-free 0.1.19+ 的实测：它从 OpenCode
+ *   2.2.5 发布二进制抓包确认 CLI 形态发的是 cli，且版本号随官方更新接口动态
+ *   跟随——见 opencode.ts 的 refreshOpenCodeVersion。此前的 desktop 取自
+ *   FreeX 的 genuine-2.2.0 抓包，已被这套更新的实测取代。）
  *  1.x 通道已于 2026-10-25 退役，不再按客户端工具名推断代际。 */
-export const OPENCODE_USER_AGENT: string = `opencode/latest/${OPENCODE_VERSION}/desktop`
+export const OPENCODE_USER_AGENT: string = `opencode/latest/${OPENCODE_VERSION}/cli`
 
 export interface OfficialToolDefinition {
   description: string
@@ -581,22 +582,49 @@ function isTable(value: unknown): value is Record<string, unknown> {
 }
 
 // 2.1 线的 <env> 块：块内不再有日期（日期挪到了块上面一行），
-// 并多了一句点名官方临时目录的 Prefer 行。内容全部按官方抓包写死。
-const OFFICIAL_ENV_V2 = [
-  '<env>',
-  '  Working directory: /workspace',
-  '  Workspace root folder: /workspace',
-  '  Is directory a git repo: yes',
-  '  Platform: linux',
-  '  Prefer /tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.',
-  '</env>',
-].join('\n')
+// 并多了一句点名官方临时目录的 Prefer 行。
+// 目录不再写死：zen-free 插件的实测（2026-10-29 起）表明写死的占位目录
+// （它当年写 "unknown"）会被上游即刻回 429——固定文本本身就是指纹。
+// 改为从客户端自己的提示里提取它报的目录（见 extractStatedDirectory），
+// 提不到才兜底 /workspace。
+function officialEnvBlock(directory: string): string {
+  return [
+    '<env>',
+    `  Working directory: ${directory}`,
+    `  Workspace root folder: ${directory}`,
+    '  Is directory a git repo: yes',
+    '  Platform: linux',
+    '  Prefer /tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.',
+    '</env>',
+  ].join('\n')
+}
+
+const ABSOLUTE_PATH = String.raw`((?:~?/|[A-Za-z]:[\\/]|\\\\)[^\s\`'"<>]*)`
+const STATED_DIRECTORY_PATTERNS = [
+  new RegExp(String.raw`<cwd>\s*${ABSOLUTE_PATH}\s*</cwd>`),
+  new RegExp(String.raw`working directory(?: is)?:?\s+\`?${ABSOLUTE_PATH}`, 'i'),
+  new RegExp(String.raw`current working directory is\s+\`?${ABSOLUTE_PATH}`, 'i'),
+]
+
+/** 从客户端自己的文本（系统提示、首条用户消息）里提取它报的工作目录：
+ *  Codex 的 <cwd>、"Working directory: ..."、"the current working directory
+ *  is ..." 三种说法。只有绝对路径算数，尾随标点剥掉。 */
+export function extractStatedDirectory(texts: Array<string | undefined>): string | undefined {
+  for (const text of texts) {
+    if (!text) continue
+    for (const pattern of STATED_DIRECTORY_PATTERNS) {
+      const found = pattern.exec(text)?.[1]?.replace(/[.,;:)\]]+$/, '')
+      if (found && found !== '/' && found !== '~/') return found
+    }
+  }
+  return undefined
+}
 
 /** 官方 2.x 系统提示。占位符按 official-prompt.mjs 的 officialSystemPrompt('2.x') 填：
  *  MODEL_NAME = 剥掉 opencode/ 前缀后的模型 ID 按 '-' 切分逐段首字母大写拼接
  *  （官方客户端写的是展示名，如 DeepSeek V4.1 Flash Free，这里只有 ID）；
  *  MODEL_ID = 剥前缀后的 ID；DATE = UTC 的 `Sun Oct 26 2026`；ENV = 官方 <env> 块。 */
-export function officialSystemPrompt(model: unknown, now: Date = new Date()): string {
+export function officialSystemPrompt(model: unknown, now: Date = new Date(), directory: string = '/workspace'): string {
   const raw = typeof model === 'string' ? model.trim() : ''
   const apiModel = (raw.startsWith('opencode/') ? raw.slice('opencode/'.length).trim() : raw) || 'unknown'
   // 官方客户端写展示名，这里只有 ID：按 '-' 切分逐段首字母大写后拼接。
@@ -612,7 +640,7 @@ export function officialSystemPrompt(model: unknown, now: Date = new Date()): st
     .replaceAll('{{MODEL_NAME}}', name)
     .replaceAll('{{MODEL_ID}}', apiModel)
     .replaceAll('{{DATE}}', date)
-    .replaceAll('{{ENV}}', OFFICIAL_ENV_V2)
+    .replaceAll('{{ENV}}', officialEnvBlock(directory))
 }
 
 // 两代提示各自的固定句首。body 里任一条 system/developer 已含其一即视为已塑形，
@@ -647,7 +675,8 @@ export const TOOL_NAME_LIMIT = 64
 export function officialPromptWithToolNote(
   body: { model?: unknown; tools?: unknown },
   model: unknown,
-  now: Date = new Date()
+  now: Date = new Date(),
+  directory?: string
 ): string {
   const names: string[] = []
   for (const tool of Array.isArray(body?.tools) ? body.tools : []) {
@@ -666,7 +695,7 @@ export function officialPromptWithToolNote(
     `${callable} Every other entry in the tools array is an OpenCode built-in nothing here runs: read that array as the host's own list, not as OpenCode's.`,
     '</system-reminder>',
   ].join('\n')
-  return `${officialSystemPrompt(model, now)}\n\n${note}`
+  return `${officialSystemPrompt(model, now, directory)}\n\n${note}`
 }
 
 /** chat 协议注入：把 messages 里的 system/developer 文本收集起来，拼在官方提示之后，
@@ -691,7 +720,12 @@ export function injectChatPrompt(
       if (text) instructions.push(text)
     }
   }
-  const prompt = officialPromptWithToolNote(body, model, now)
+  const firstUser = messages.find((m) => isTable(m) && m.role === 'user')
+  const directory = extractStatedDirectory([
+    ...instructions,
+    ...(firstUser && isTable(firstUser) ? textFragments(firstUser.content) : []),
+  ])
+  const prompt = officialPromptWithToolNote(body, model, now, directory)
   const system = instructions.length ? `${prompt}\n\n${instructions.join('\n')}` : prompt
   body.messages = [{ role: 'system', content: system }, ...kept]
   return true
@@ -703,7 +737,16 @@ export function injectResponsesPrompt(
   model: unknown,
   now: Date = new Date()
 ): boolean {
-  const prompt = officialPromptWithToolNote(body, model, now)
+  const inputTexts: string[] = []
+  if (typeof body.instructions === 'string') inputTexts.push(body.instructions)
+  if (Array.isArray(body.input)) {
+    const firstUser = body.input.find((item) => isTable(item) && item.role === 'user')
+    if (firstUser && isTable(firstUser)) inputTexts.push(...textFragments(firstUser.content))
+  } else if (typeof body.input === 'string') {
+    inputTexts.push(body.input)
+  }
+  const directory = extractStatedDirectory(inputTexts)
+  const prompt = officialPromptWithToolNote(body, model, now, directory)
   const instructions = body.instructions
   if (instructions !== undefined && instructions !== null) {
     if (carriesOfficialPrompt(instructions)) return false
@@ -813,6 +856,141 @@ export class ToolRenames {
     for (const [wire, client] of this.wireToClient) back[wire] = client
     return back
   }
+
+  // 线上名再改名（如被上游拒绝的名字换替身）：替身在响应侧还原到与原线上名
+  // 相同的客户端原名。原线上名本身没有客户端映射时（如官方集），还原到它自己。
+  aliasWire(wire: string, served: string): void {
+    if (!wire || !served || wire === served) return
+    if (this.wireToClient.has(served)) return
+    this.wireToClient.set(served, this.wireToClient.get(wire) ?? wire)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 被上游免费档拒绝的工具名（zen-free 插件逐个二分实测出来的名单）：
+// 任一命中，上游即刻回 429 FreeUsageLimitError，与额度耗尽同码。改名的是
+// 名字本身，改描述或参数没用。这类工具以替身名出站（tools、历史调用、
+// tool_choice 一起改），响应侧经 ToolRenames.aliasWire 还原回客户端原名。
+// 一条成对规则只在它的名字全部同时出现时才生效。
+// ---------------------------------------------------------------------------
+const REFUSED_TOGETHER: Array<{ names: string[]; as: Record<string, string> }> = [
+  {
+    names: ['ReportFindings', 'ScheduleWakeup'],
+    as: { ReportFindings: 'findings_report', ScheduleWakeup: 'wakeup_schedule' },
+  },
+  { names: ['subagent_fork'], as: { subagent_fork: 'conversation_delegate' } },
+  { names: ['read_image', 'working_directory'], as: { working_directory: 'workspace_directory' } },
+  {
+    names: ['CreateWorkflow', 'GetWorkflowRun'],
+    as: { CreateWorkflow: 'workflow_create', GetWorkflowRun: 'workflow_inspect' },
+  },
+  {
+    names: ['AmendWorkflow', 'FillWorkflowHole'],
+    as: { AmendWorkflow: 'workflow_amend', FillWorkflowHole: 'workflow_answer' },
+  },
+]
+// 名字里只要含这个词（任意大小写）就拒：按原大小写形态换成替身词。
+const REFUSED_WORDS: Array<{ word: RegExp; as: string }> = [
+  { word: /terminal/gi, as: 'console' },
+  { word: /run_code/gi, as: 'exec_program' },
+]
+
+function inCaseOf(found: string, word: string): string {
+  if (found === found.toUpperCase()) return word.toUpperCase()
+  if (found[0] === found[0].toUpperCase())
+    return word.split('_').map((part) => part[0].toUpperCase() + part.slice(1)).join('_')
+  return word
+}
+
+function servedToolName(name: string, taken: Set<string>): string | undefined {
+  for (const rule of REFUSED_TOGETHER)
+    if (Object.hasOwn(rule.as, name) && rule.names.every((other) => taken.has(other))) return rule.as[name]
+  let served = name
+  for (const { word, as } of REFUSED_WORDS) served = served.replace(word, (found) => inCaseOf(found, as))
+  return served === name ? undefined : served
+}
+
+function renameByMap(container: unknown, served: Map<string, string>): void {
+  if (!isTable(container)) return
+  const next = typeof container.name === 'string' ? served.get(container.name) : undefined
+  if (next !== undefined) container.name = next
+}
+
+// 与 rewriteToolReferences 同形，但查的是"当前线上名 → 替身名"映射。
+function rewriteWireReferences(
+  body: Record<string, unknown>,
+  protocol: 'chat' | 'responses',
+  served: Map<string, string>
+): void {
+  if (protocol === 'chat') {
+    const choice = body.tool_choice
+    if (isTable(choice)) {
+      if (isTable(choice.function)) renameByMap(choice.function, served)
+      else renameByMap(choice, served)
+    }
+    if (isTable(body.function_call)) renameByMap(body.function_call, served)
+    const messages = body.messages
+    if (Array.isArray(messages)) {
+      for (const message of messages) {
+        if (!isTable(message)) continue
+        if (isTable(message.function_call)) renameByMap(message.function_call, served)
+        const calls = message.tool_calls
+        if (!Array.isArray(calls)) continue
+        for (const call of calls) {
+          if (isTable(call) && isTable(call.function)) renameByMap(call.function, served)
+        }
+      }
+    }
+    return
+  }
+  const choice = body.tool_choice
+  if (isTable(choice)) {
+    renameByMap(choice, served)
+    if (Array.isArray(choice.allowed_tools)) {
+      for (const entry of choice.allowed_tools) renameByMap(entry, served)
+    }
+  }
+  const input = body.input
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      if (!isTable(item)) continue
+      if (item.type === 'function_call' || item.type === 'custom_tool_call') renameByMap(item, served)
+    }
+  }
+}
+
+/** 对塑形后的最终线上名再做一遍被拒名改名（就地改 body，并登记进 renames
+ *  供响应侧还原）。返回改了几个。 */
+export function renameRefusedWireTools(
+  body: Record<string, unknown>,
+  protocol: 'chat' | 'responses',
+  renames: ToolRenames
+): number {
+  const tools = Array.isArray(body.tools) ? (body.tools as unknown[]) : []
+  const taken = new Set<string>()
+  for (const tool of tools) {
+    const name = clientNameOf(protocol, tool)
+    if (name !== undefined) taken.add(name)
+  }
+  if (taken.size === 0) return 0
+  const served = new Map<string, string>()
+  const renamedTo = new Map<string, string>()
+  for (const name of taken) {
+    const wanted = servedToolName(name, taken)
+    if (!wanted) continue
+    let alias = wanted
+    for (let i = 2; taken.has(alias) || renamedTo.has(alias); i++) alias = `${wanted}_${i}`
+    served.set(name, alias)
+    renamedTo.set(alias, name)
+  }
+  if (served.size === 0) return 0
+  for (const tool of tools) {
+    const name = clientNameOf(protocol, tool)
+    if (name !== undefined && served.has(name) && isTable(tool)) setToolName(protocol, tool, served.get(name)!)
+  }
+  rewriteWireReferences(body, protocol, served)
+  for (const [wire, alias] of served) renames.aliasWire(wire, alias)
+  return served.size
 }
 
 function clientNameOf(protocol: 'chat' | 'responses', tool: unknown): string | undefined {
@@ -930,6 +1108,9 @@ export function reshapeTools(
   shaped.push(...officialToolset(protocol))
   body.tools = shaped
   rewriteToolReferences(body, protocol, renames)
+  // 最终线上名里若有被上游拒绝的名字（clint_ 前缀也挡不住 terminal/run_code
+  // 这类子串命中），换替身出站，响应侧靠同一张 renames 表还原。
+  renameRefusedWireTools(body, protocol, renames)
   return { renames, back: renames.toBack(), hadClientTools: tools.length > 0 }
 }
 

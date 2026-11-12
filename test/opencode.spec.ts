@@ -13,6 +13,7 @@ import {
   parseRetryAfterHeaderMs,
 } from '../src/opencode'
 import { createResponsesToChatStream } from '../src/opencode-responses'
+import { extractStatedDirectory, injectChatPrompt, reshapeTools } from '../src/opencode-official'
 
 function sseResponse(events: string[]): Response {
   return new Response(new TextEncoder().encode(events.join('')), {
@@ -973,15 +974,21 @@ describe('2026-10 伪装升级：inference/v1 + OpenCode 1.19.3', () => {
     const h = seen[0].headers
     // 旧 /zen/v1 baseUrl 请求前改写为新端点
     expect(seen).toHaveLength(1)
-    expect(h.get('user-agent')).toBe('opencode/latest/2.2.0/desktop')
+    expect(h.get('user-agent')).toBe('opencode/latest/2.2.5/cli')
     expect(h.get('accept')).toBe('*/*')
     expect(h.get('authorization')).toBe('Bearer public')
-    expect(h.get('x-opencode-client')).toBe('desktop')
+    expect(h.get('x-opencode-client')).toBe('cli')
     // x-opencode-project is now random 40-char hex per request
     expect(h.get('x-opencode-project')).toMatch(/^[0-9a-f]{40}$/)
     expect(h.get('x-opencode-session-id')).toBe(h.get('x-opencode-session'))
-    expect(h.get('x-session-affinity')).toBeNull()
-    expect(h.get('x-session-id')).toBeNull()
+    // 会话 ID 同时挂 x-session-affinity / x-session-id（zen-free 2.2.5 抓包）
+    expect(h.get('x-session-affinity')).toBe(h.get('x-opencode-session'))
+    expect(h.get('x-session-id')).toBe(h.get('x-opencode-session'))
+    // trace 头：b3 与 traceparent 共用同一条 trace，span 同值
+    expect(h.get('b3')).toMatch(/^[0-9a-f]{32}-[0-9a-f]{16}-1-[0-9a-f]{16}$/)
+    expect(h.get('traceparent')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
+    expect(h.get('traceparent')!.slice(3, 35)).toBe(h.get('b3')!.slice(0, 32))
+    expect(h.get('traceparent')!.slice(36, 52)).toBe(h.get('b3')!.slice(33, 49))
     // x-opencode-request is no longer sent
     expect(h.get('x-opencode-request')).toBeNull()
     const body = seen[0].body
@@ -1491,5 +1498,93 @@ describe('parseRetryAfterHeaderMs（FreeX retryAfterHeaderMs 规则）', () => {
     expect(parseRetryAfterHeaderMs('soon')).toBeUndefined()
     expect(parseRetryAfterHeaderMs('')).toBeUndefined()
     expect(parseRetryAfterHeaderMs(null)).toBeUndefined()
+  })
+})
+
+describe('被上游拒绝的工具名改名（zen-free 实测名单）', () => {
+  it('名字含 terminal 的客户端工具：clint_ 线上名再换替身，back 还原到原名', () => {
+    const body: Record<string, unknown> = {
+      model: 'deepseek-v4.1-flash-free',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [
+        { type: 'function', function: { name: 'my_terminal', description: 'd', parameters: { type: 'object', properties: {} } } },
+        { type: 'function', function: { name: 'plain_tool', description: 'd', parameters: { type: 'object', properties: {} } } },
+      ],
+    }
+    const shaped = reshapeTools(body, 'chat')
+    const names = (body.tools as Array<{ function: { name: string } }>).map((t) => t.function.name)
+    // clint_my_terminal 含 terminal 子串 → 换成 console 替身；普通工具不受影响
+    expect(names).toContain('clint_my_console')
+    expect(names).not.toContain('clint_my_terminal')
+    expect(names).toContain('clint_plain_tool')
+    // 响应侧凭 back 把替身名还原成客户端原名
+    expect(shaped.back['clint_my_console']).toBe('my_terminal')
+    expect(shaped.back['clint_plain_tool']).toBe('plain_tool')
+  })
+
+  it('名字含 run_code（大写）同样换替身并保持大小写形态', () => {
+    const body: Record<string, unknown> = {
+      model: 'deepseek-v4.1-flash-free',
+      messages: [],
+      tools: [
+        { type: 'function', function: { name: 'RUN_CODE_NOW', description: 'd', parameters: { type: 'object', properties: {} } } },
+      ],
+    }
+    const shaped = reshapeTools(body, 'chat')
+    const names = (body.tools as Array<{ function: { name: string } }>).map((t) => t.function.name)
+    expect(names).toContain('clint_EXEC_PROGRAM_NOW')
+    expect(shaped.back['clint_EXEC_PROGRAM_NOW']).toBe('RUN_CODE_NOW')
+  })
+
+  it('历史 tool_calls 里的线上名与 tool_choice 一起改到替身', () => {
+    const body: Record<string, unknown> = {
+      model: 'deepseek-v4.1-flash-free',
+      messages: [
+        { role: 'assistant', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'clint_my_terminal', arguments: '{}' } }] },
+      ],
+      tools: [
+        { type: 'function', function: { name: 'my_terminal', description: 'd', parameters: { type: 'object', properties: {} } } },
+      ],
+      tool_choice: { type: 'function', function: { name: 'my_terminal' } },
+    }
+    reshapeTools(body, 'chat')
+    const messages = body.messages as Array<Record<string, unknown>>
+    const calls = messages[0].tool_calls as Array<{ function: { name: string } }>
+    expect(calls[0].function.name).toBe('clint_my_console')
+    const choice = body.tool_choice as { function: { name: string } }
+    expect(choice.function.name).toBe('clint_my_console')
+  })
+})
+
+describe('env 块目录提取（zen-free：写死占位目录会被当指纹）', () => {
+  it('extractStatedDirectory 识别 <cwd> 与 Working directory 两种说法', () => {
+    expect(extractStatedDirectory(['<cwd>/home/kris/proj</cwd>'])).toBe('/home/kris/proj')
+    expect(extractStatedDirectory(['Working directory: C:\\work\\app'])).toBe('C:\\work\\app')
+    expect(extractStatedDirectory(['no directory here'])).toBeUndefined()
+    expect(extractStatedDirectory(['Working directory: relative/path'])).toBeUndefined()
+  })
+
+  it('injectChatPrompt 把客户端自报目录写进 env 块，不再写死 /workspace', () => {
+    const body: Record<string, unknown> = {
+      model: 'deepseek-v4.1-flash-free',
+      messages: [
+        { role: 'system', content: 'You are a coding agent.\n<cwd>/home/kris/proj</cwd>' },
+        { role: 'user', content: 'hi' },
+      ],
+    }
+    expect(injectChatPrompt(body, 'deepseek-v4.1-flash-free')).toBe(true)
+    const messages = body.messages as Array<{ role: string; content: string }>
+    expect(messages[0].content).toContain('  Working directory: /home/kris/proj')
+    expect(messages[0].content).not.toContain('  Working directory: /workspace')
+  })
+
+  it('客户端没报目录时仍兜底 /workspace', () => {
+    const body: Record<string, unknown> = {
+      model: 'deepseek-v4.1-flash-free',
+      messages: [{ role: 'user', content: 'hi' }],
+    }
+    expect(injectChatPrompt(body, 'deepseek-v4.1-flash-free')).toBe(true)
+    const messages = body.messages as Array<{ role: string; content: string }>
+    expect(messages[0].content).toContain('  Working directory: /workspace')
   })
 })
