@@ -442,25 +442,20 @@ function createRequestHeaders(
 }
 
 // ---------------------------------------------------------------------------
-// Free-lane body gate: 上游匿名通道要求 body 同时满足 stream:true 且带
-// bash/read 两个 function tools, 缺一即 FreeTierError。
+// Free-lane body gate: 上游免费档要求 stream:true, 且 body 形态像官方客户端
+// (官方系统提示 + <env> 块 + 官方工具集); 缺一即 FreeTierError。
 // ---------------------------------------------------------------------------
 
 
 
 /**
- * 上游匿名通道的 body 门禁: 强制 stream:true; 缺失 bash/read 时注入桩工具。
- * 客户端原本就没有 tools 时加 tool_choice:"none" 兜底(模型不会真调桩)。
- *
- * 与 magpie 同构的「工具改名」: 客户端的 Bash/Read(大写/任意大小写变体)会被
- * 改名为小写的 bash/read 发给上游, 下游再改回原名透传给客户端 —— 这样 agent
- * 客户端(Claude Code / Codex 等)的本地执行工具能真正被模型调用并执行, 而不是
- * 被桩吞噬。客户端没有该工具时才注入「桩」(stub), 桩调用一律吞噬。
+ * 上游免费档的 body 门禁: 强制 stream:true; 客户端工具改名为 clint_ 出站并
+ * 追加官方 2.x 工具集, 引用与响应侧映射一起改写 (官方工具调用由下游吞噬)。
  *
  * 返回:
  *  - clientWantsStream: 客户端是否要求流式
- *  - stubOnly: 桩是否全部由我们注入(客户端零 tools), 下游据此启用桩吞噬
- *  - back: 上游名(bash/read) → 客户端原名 的映射, 下游把模型调用改回原名
+ *  - hadClientTools: 客户端原本是否自带工具 (不含官方集)
+ *  - back: 线上名 → 客户端原名 的映射, 下游把模型调用改回原名
  */
 function applyFreeLaneGate(parsed: Record<string, unknown>): {
   body: Record<string, unknown>

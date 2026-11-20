@@ -894,6 +894,32 @@ const REFUSED_WORDS: Array<{ word: RegExp; as: string }> = [
   { word: /terminal/gi, as: 'console' },
   { word: /run_code/gi, as: 'exec_program' },
 ]
+// 描述本身被拒的工具（zen-free 0.1.28 实测）：与工具名无关，改名字挡不住，
+// 整条描述按原样（trim 后）命中就换措辞。三条均取自 DSH 的原样描述。
+const REFUSED_DESCRIPTIONS = new Map<string, string>([
+  [
+    'Edit an existing UTF-8 text file by replacing literal text.',
+    'Replace an exact piece of text in a UTF-8 file that already exists.',
+  ],
+  [
+    'Read a UTF-8 text file and return line-numbered content.',
+    'Read a UTF-8 text file. Each line comes back with its number.',
+  ],
+  [
+    'Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog.',
+    "Open a skill's whole instructions. Use it first when a task names a skill from the session's skill catalog, or plainly fits one.",
+  ],
+])
+
+// 就地改写被拒描述，保留原描述两侧的空白。
+function rewordDescription(tool: unknown, protocol: 'chat' | 'responses'): void {
+  if (!isTable(tool)) return
+  const holder = protocol === 'chat' ? tool.function : tool
+  if (!isTable(holder) || typeof holder.description !== 'string') return
+  const text = holder.description
+  const replacement = REFUSED_DESCRIPTIONS.get(text.trim())
+  if (replacement !== undefined) holder.description = text.replace(text.trim(), replacement)
+}
 
 function inCaseOf(found: string, word: string): string {
   if (found === found.toUpperCase()) return word.toUpperCase()
@@ -1092,6 +1118,7 @@ export function reshapeTools(
       shaped.push(tool)
       continue
     }
+    rewordDescription(tool, protocol)
     let wire = renames.wire(client)
     if (wire === undefined) {
       wire = clientToolWireName(client, used)

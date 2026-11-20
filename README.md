@@ -6,7 +6,7 @@
 
 - **统一 API 接口** — 所有提供商通过 `https://你的域名/v1` 访问，模型 ID 格式为 `提供商ID/模型ID`
 - **OpenCode 免费通道** — 默认启用，无需配置上游 Key；转发时自动完成官方客户端指纹伪装（见下）
-- **Free-lane Body Gate** — 上游匿名通道要求 `stream:true` 且 body 带 `bash`/`read` 工具，网关自动满足；`stream:false` 的客户端自动收流转 JSON，契约不断
+- **Free-lane Body Gate** — 上游免费档要求 `stream:true` 且 body 形态像官方客户端（官方系统提示 + `<env>` 块 + 官方工具集），网关自动补齐；`stream:false` 的客户端自动收流转 JSON，契约不断
 - **Responses 自动转换** — `muse-*` 免费家族只在上游 `/responses` 端点提供服务，网关自动改写请求并把响应（含流式）翻译回 chat 格式，调用方无感
 - **桩调用吞噬** — 模型误调网关注入的桩工具时，该调用不回传给客户端，避免空参数工具调用被执行
 - **多镜像故障转移** — 官方地址失败后按随机起点轮询镜像（`OPENCODE_MIRRORS_URL` 配置）；可按 [`docs/opencode-cdn.md`](./docs/opencode-cdn.md) 自建镜像
@@ -24,13 +24,13 @@
 
 | 层 | 做法 |
 |---|---|
-| 请求头 | `User-Agent: opencode/latest/2.2.0/desktop`（2.x 形态，所有协议统一；1.x 通道已于 2026-10-25 退役）；`x-opencode-client` / `x-opencode-session` / `x-opencode-session-id`（两头同值）；`x-opencode-project` 每请求随机 40 位 hex；`Authorization: Bearer public` |
-| Session | `ses_` + 12 位小写 hex（时间戳）+ 14 位 base62（官方标识符格式）；每请求新铸（上游把会话的用量记在会话账上，被拒过的会话会连累后续请求，不再做对话亲和复用） |
-| Body 门禁 | 强制上游 `stream:true`；客户端工具全部改名 `clint_` 前缀发上游（响应按映射改回原名），并追加完整官方 2.x 工具集（12 个）与官方系统提示词；官方工具调用在响应侧一律吞噬；chat 补 `max_completion_tokens=32000` 并固定 JSON 键序；responses 路径只认 `"auto"`，统一归一 |
+| 请求头 | `User-Agent: opencode/latest/<版本>/cli`（版本每 6 小时从官方 `update/api/latest/cli/npm` 刷新，取不到时用 2.2.5；所有协议统一，1.x 通道已于 2026-10-25 退役）；`x-opencode-client: cli`；会话 ID 同时挂 `x-opencode-session` / `x-opencode-session-id` / `x-session-affinity` / `x-session-id` 四个头（同值）；`x-opencode-project` 每请求随机 40 位 hex；b3 + traceparent 链路头；`Authorization: Bearer public` |
+| Session | `ses_` + 12 位小写 hex（当前时间戳，上游按 `~current` 降序校验）+ 14 位 base62（官方标识符格式）；按「首条 user 文本」缓存复用 30 分钟，兼顾时间戳风控与上游 Prompt 缓存命中 |
+| Body 门禁 | 强制上游 `stream:true`；客户端工具全部改名 `clint_` 前缀发上游（响应按映射改回原名），并追加完整官方 2.x 工具集（12 个）与官方系统提示词；官方工具调用在响应侧一律吞噬；被上游免费档拒绝的工具名（含 `terminal`/`run_code` 子串，及 `ReportFindings`+`ScheduleWakeup` 等成对名）与三条被拒描述换替身（对齐 zen-free 0.1.28）；chat 补 `max_completion_tokens=32000` 并固定 JSON 键序；responses 路径只认 `"auto"`，统一归一 |
 | 非流式兼容 | 客户端 `stream:false` 时，网关把上游 SSE 拼回单个 `chat.completion` JSON |
 | Responses 家族 | `muse-*-free` 在上游只提供 Responses 接口（走 chat 会 500），网关自动改写为 `/responses` 请求并双向翻译；`max_tokens` 自动补足上游下限 16；`reasoning_effort` 默认 `low`（可用 `reasoning_effort` 覆盖 minimal/low/medium/high/xhigh） |
 
-> 上游模型阵容经常变动（有模型会下线），可在管理后台从镜像/官方拉取最新模型列表一键添加。2026-10 已验证可用的免费模型：`mimo-v2.6-flash-free`、`step-5-preview-free`、`muse-spark-1.3-contributor-free`、`space-bunny-free`。
+> 上游模型阵容经常变动（有模型会下线），可在管理后台从镜像/官方拉取最新模型列表一键添加。2026-11 免费模型列表：`mimo-v2.6-flash-free`、`deepseek-v4.1-flash-free`、`longcat-2.5-free`、`iceman-free`、`beam-free`、`flint-40b-free`、`nemotron-3.5-super-vl-free`、`jev-1.13-free`、`nemotron-3.5-lightning-free`、`hy4-flash-free`、`tidepool-alpha-free`。
 >
 > 推理型模型注意：`max_tokens` 给太小（如个位数）时预算会被推理全吃掉导致正文为空，建议给到 512 以上。
 
@@ -126,6 +126,7 @@ ai-gateway/
 │   ├── auth.ts             # 认证系统（常量时间比较防时序攻击）
 │   ├── proxy.ts            # API 转发核心（Key 轮询 + 熔断降权 + 自动恢复）
 │   ├── opencode.ts         # OpenCode 伪装 / 桩吞噬 / 镜像故障转移
+│   ├── opencode-official.ts # 官方 2.x 提示词/工具集、工具改名与塑形
 │   ├── opencode-responses.ts # Responses ↔ Chat 双向翻译
 │   ├── admin.ts            # 管理 API（SSRF 防护 + Key/模型测试代理）
 │   ├── pages.ts            # 前端页面模板
@@ -134,6 +135,7 @@ ai-gateway/
 ├── docs/
 │   ├── API.md              # 完整接口文档与调用示例
 │   ├── opencode-cdn.md     # 自建 OpenCode CDN 镜像教程
+│   ├── optimization-report.md # 性能/体积优化记录
 │   └── code-review.md      # 历次代码审查与修复记录
 ├── test/                   # 自动化测试用例（Vitest，跑在 Node 环境，不启 workerd）
 ├── .github/workflows/       # CI：类型检查 + 单测 + 产物同步校验 + 部署

@@ -1554,6 +1554,35 @@ describe('被上游拒绝的工具名改名（zen-free 实测名单）', () => {
     const choice = body.tool_choice as { function: { name: string } }
     expect(choice.function.name).toBe('clint_my_console')
   })
+
+  it('被拒描述整串命中就换措辞（改名字挡不住，两种协议都改）', () => {
+    const refused = 'Edit an existing UTF-8 text file by replacing literal text.'
+    const chat: Record<string, unknown> = {
+      model: 'deepseek-v4.1-flash-free',
+      messages: [],
+      tools: [
+        { type: 'function', function: { name: 'ed', description: `  ${refused}\n`, parameters: { type: 'object', properties: {} } } },
+        { type: 'function', function: { name: 'other', description: refused.toUpperCase(), parameters: { type: 'object', properties: {} } } },
+      ],
+    }
+    reshapeTools(chat, 'chat')
+    const chatTools = (chat.tools as Array<{ function: { name: string; description?: string } }>).filter(
+      (t) => t.function.name === 'clint_ed' || t.function.name === 'clint_other'
+    )
+    expect(chatTools[0].function.description).toBe(
+      '  Replace an exact piece of text in a UTF-8 file that already exists.\n'
+    )
+    expect(chatTools[1].function.description).toBe(refused.toUpperCase())
+
+    const responses: Record<string, unknown> = {
+      model: 'muse-spark-1.2-contributor-free',
+      input: [],
+      tools: [{ type: 'function', name: 'rd', description: 'Read a UTF-8 text file and return line-numbered content.' }],
+    }
+    reshapeTools(responses, 'responses')
+    const rd = (responses.tools as Array<{ name: string; description?: string }>).find((t) => t.name === 'clint_rd')
+    expect(rd?.description).toBe('Read a UTF-8 text file. Each line comes back with its number.')
+  })
 })
 
 describe('env 块目录提取（zen-free：写死占位目录会被当指纹）', () => {
