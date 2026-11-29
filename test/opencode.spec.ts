@@ -330,7 +330,7 @@ describe('proxyOpenCodeRequest: chat 路径', () => {
   it('客户端工具名晚到时先缓存再透传（调用不丢）', async () => {
     const fetcher = async () => sseResponse([
       'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '{"cmd"' } }] } }] }) + '\n\n',
-      'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { name: 'clint_Bash', arguments: ':"ls"}' } }] } }] }) + '\n\n',
+      'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { name: 'host_Bash', arguments: ':"ls"}' } }] } }] }) + '\n\n',
       'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }) + '\n\n',
       'data: [DONE]\n\n',
     ])
@@ -403,12 +403,12 @@ describe('proxyOpenCodeRequest: chat 路径', () => {
     expect(text).toContain('"finish_reason":"stop"')
   })
 
-  it('客户端带 Bash 工具时改名为 clint_ 前缀发上游，流式调用改回 Bash', async () => {
+  it('客户端带 Bash 工具时改名为 host_ 前缀发上游，流式调用改回 Bash', async () => {
     let upstreamBody: Record<string, unknown> | null = null
     const fetcher = async (_url: string | URL, init?: RequestInit) => {
       upstreamBody = JSON.parse(String(init?.body)) as Record<string, unknown>
       return sseResponse([
-        'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { name: 'clint_Bash', arguments: '{"cmd"' } }] } }] }) + '\n\n',
+        'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { name: 'host_Bash', arguments: '{"cmd"' } }] } }] }) + '\n\n',
         'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: ':"ls"}' } }] } } ] }) + '\n\n',
         'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }) + '\n\n',
         'data: [DONE]\n\n',
@@ -428,9 +428,9 @@ describe('proxyOpenCodeRequest: chat 路径', () => {
       mirrorUrls: [],
       fetcher: fetcher as typeof fetch,
     })
-    // 上游收到的工具名已改为小写
+    // 上游收到的工具名已改为 host_ 前缀
     const tools = upstreamBody!.tools as Array<{ function: { name: string } }>
-    expect(tools.map((t) => t.function.name)).toContain('clint_Bash')
+    expect(tools.map((t) => t.function.name)).toContain('host_Bash')
     // 下游流里改回 Bash
     const out = await res.text()
     expect(out).toContain('"name":"Bash"')
@@ -602,7 +602,7 @@ describe('proxyOpenCodeRequest: chat 路径', () => {
     })
     const instructions = String(upstreamBody!.instructions ?? '')
     expect(instructions.startsWith('You are an AI agent running in OpenCode')).toBe(true)
-    expect(instructions).toContain('clint_calc')
+    expect(instructions).toContain('host_calc')
     expect(instructions).toContain('CLIENT-SYSTEM-MARKER')
     expect(instructions.indexOf('CLIENT-SYSTEM-MARKER')).toBeGreaterThan(1000)
   })
@@ -709,16 +709,16 @@ describe('proxyOpenCodeRequest: chat 路径', () => {
       mirrorUrls: [],
       fetcher: fetcher as typeof fetch,
     })
-    // functions 已删除, 声明进了 tools(写成 chat 形态), 客户端工具改名 clint_ 前缀
+    // functions 已删除, 声明进了 tools(写成 chat 形态), 客户端工具改名 host_ 前缀
     expect(upstreamBody!.functions).toBeUndefined()
     const tools = upstreamBody!.tools as Array<{ type: string; function: { name: string; description: string; parameters: unknown } }>
     const names = tools.map((t) => t.function.name)
-    // 折叠的 myfunc 改名为 clint_myfunc, 并追加官方 12 集
-    expect(names).toContain('clint_myfunc')
+    // 折叠的 myfunc 改名为 host_myfunc, 并追加官方 12 集
+    expect(names).toContain('host_myfunc')
     for (const name of ['edit', 'glob', 'grep', 'question', 'read', 'shell', 'skill', 'subagent', 'webfetch', 'websearch', 'write', 'execute']) {
       expect(names).toContain(name)
     }
-    const folded = tools.find((t) => t.function.name === 'clint_myfunc')!
+    const folded = tools.find((t) => t.function.name === 'host_myfunc')!
     expect(folded.type).toBe('function')
     expect(folded.function.description).toBe('calc')
     expect(folded.function.parameters).toEqual({ type: 'object' })
@@ -749,7 +749,7 @@ describe('proxyOpenCodeRequest: chat 路径', () => {
       fetcher: fetcher as typeof fetch,
     })
     const tools = upstreamBody!.tools as Array<{ function: { name: string; description: string } }>
-    const mine = tools.filter((t) => t.function.name === 'clint_myfunc')
+    const mine = tools.filter((t) => t.function.name === 'host_myfunc')
     expect(mine).toHaveLength(1)
     // tools 里的优先保留, functions 里的同名声明被丢弃
     expect(mine[0].function.description).toBe('from tools')
@@ -778,8 +778,8 @@ describe('proxyOpenCodeRequest: chat 路径', () => {
     })
     const tools = upstreamBody!.tools as Array<{ function: { name: string } }>
     const names = tools.map((t) => t.function.name)
-    // 折叠后参与改名: Bash -> clint_Bash, 官方 read 工具也在
-    expect(names).toContain('clint_Bash')
+    // 折叠后参与改名: Bash -> host_Bash, 官方 read 工具也在
+    expect(names).toContain('host_Bash')
     expect(names).not.toContain('Bash')
     expect(names).toContain('read')
     expect(upstreamBody!.functions).toBeUndefined()
@@ -989,12 +989,12 @@ describe('2026-10 伪装升级：inference/v1 + OpenCode 1.19.3', () => {
     expect(h.get('traceparent')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
     expect(h.get('traceparent')!.slice(3, 35)).toBe(h.get('b3')!.slice(0, 32))
     expect(h.get('traceparent')!.slice(36, 52)).toBe(h.get('b3')!.slice(33, 49))
-    // x-opencode-request is no longer sent
-    expect(h.get('x-opencode-request')).toBeNull()
+    // x-opencode-request carries canonical msg_ request ID (aligned with FreeRouterDesktop)
+    expect(h.get('x-opencode-request')).toMatch(/^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
     const body = seen[0].body
     expect(body.stream_options).toMatchObject({ include_usage: true })
     expect(body.stream).toBe(true)
-    // tools now include client tools (renamed to clint_*) + official 12 tools
+    // tools now include client tools (renamed to host_*) + official 12 tools
     const tools = body.tools as Array<{ function: { name: string; parameters: Record<string, unknown>; strict?: boolean } }>
     const toolNames = tools.map((t) => t.function.name)
     // Should have official 12 tools
@@ -1050,6 +1050,54 @@ describe('2026-10 伪装升级：inference/v1 + OpenCode 1.19.3', () => {
     // /models 不参与分组，保持平铺
     expect(capturedUrl).toBe('https://opencode.ai/inference/v1/models')
   })
+
+  it('镜像 URL 仍填 /zen/v1 时自动改写为 /inference/openai/v1/chat/completions', async () => {
+    const seenUrls: string[] = []
+    const fetcher = async (url: string | URL) => {
+      const target = String(url)
+      seenUrls.push(target)
+      if (target.includes('mirror.example.com')) {
+        return sseResponse(['data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'])
+      }
+      return new Response(JSON.stringify({ error: { message: 'forbidden' } }), { status: 403 })
+    }
+    const res = await proxyOpenCodeRequest({
+      baseUrl: 'https://opencode.example.com/inference/v1',
+      apiKeys: [{ key: 'k1', enabled: true }],
+      method: 'POST',
+      subPath: 'chat/completions',
+      body: JSON.stringify({ model: 'big-pickle', messages: [{ role: 'user', content: 'hi' }], stream: true }),
+      mirrorUrls: ['https://mirror.example.com/zen/v1'],
+      fetcher: fetcher as typeof fetch,
+      retryWaitMsOverride: 0,
+    })
+    expect(res.status).toBe(200)
+    expect(seenUrls).toContain('https://mirror.example.com/inference/openai/v1/chat/completions')
+  })
+
+  it('anthropic /messages 路径改用 x-api-key + anthropic-version 且不带 Bearer', async () => {
+    let seenHeaders: Headers | null = null
+    let seenUrl = ''
+    const fetcher = async (url: string | URL, init?: RequestInit) => {
+      seenUrl = String(url)
+      seenHeaders = new Headers(init?.headers)
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    const res = await proxyOpenCodeRequest({
+      baseUrl: 'https://opencode.ai/inference/v1',
+      apiKeys: [],
+      method: 'POST',
+      subPath: 'messages',
+      body: JSON.stringify({ model: 'big-pickle', max_tokens: 32, messages: [{ role: 'user', content: 'hi' }] }),
+      mirrorUrls: [],
+      fetcher: fetcher as typeof fetch,
+    })
+    expect(res.status).toBe(200)
+    expect(seenUrl).toBe('https://opencode.ai/inference/anthropic/v1/messages?beta=true')
+    expect(seenHeaders!.get('x-api-key')).toBe('public')
+    expect(seenHeaders!.get('anthropic-version')).toBe('2023-06-01')
+    expect(seenHeaders!.get('authorization')).toBeNull()
+  })
 })
 
 describe('第十二轮（R12-B）：内存上限与兜底链路', () => {
@@ -1079,7 +1127,7 @@ describe('第十二轮（R12-B）：内存上限与兜底链路', () => {
     expect(res.ok).toBe(true)
     // 镜像是第三方出口，它失败不该把官方匿名额度一起挡掉
     expect(seen).toEqual([
-      'https://mirror.example.com/zen/v1/chat/completions',
+      'https://mirror.example.com/inference/openai/v1/chat/completions',
       'https://opencode.example.com/inference/openai/v1/chat/completions',
     ])
   })
@@ -1502,7 +1550,7 @@ describe('parseRetryAfterHeaderMs（FreeX retryAfterHeaderMs 规则）', () => {
 })
 
 describe('被上游拒绝的工具名改名（zen-free 实测名单）', () => {
-  it('名字含 terminal 的客户端工具：clint_ 线上名再换替身，back 还原到原名', () => {
+  it('名字含 terminal 的客户端工具：host_ 线上名再换替身，back 还原到原名', () => {
     const body: Record<string, unknown> = {
       model: 'deepseek-v4.1-flash-free',
       messages: [{ role: 'user', content: 'hi' }],
@@ -1513,13 +1561,13 @@ describe('被上游拒绝的工具名改名（zen-free 实测名单）', () => {
     }
     const shaped = reshapeTools(body, 'chat')
     const names = (body.tools as Array<{ function: { name: string } }>).map((t) => t.function.name)
-    // clint_my_terminal 含 terminal 子串 → 换成 console 替身；普通工具不受影响
-    expect(names).toContain('clint_my_console')
-    expect(names).not.toContain('clint_my_terminal')
-    expect(names).toContain('clint_plain_tool')
+    // host_my_terminal 含 terminal 子串 → 换成 console 替身；普通工具不受影响
+    expect(names).toContain('host_my_console')
+    expect(names).not.toContain('host_my_terminal')
+    expect(names).toContain('host_plain_tool')
     // 响应侧凭 back 把替身名还原成客户端原名
-    expect(shaped.back['clint_my_console']).toBe('my_terminal')
-    expect(shaped.back['clint_plain_tool']).toBe('plain_tool')
+    expect(shaped.back['host_my_console']).toBe('my_terminal')
+    expect(shaped.back['host_plain_tool']).toBe('plain_tool')
   })
 
   it('名字含 run_code（大写）同样换替身并保持大小写形态', () => {
@@ -1532,15 +1580,15 @@ describe('被上游拒绝的工具名改名（zen-free 实测名单）', () => {
     }
     const shaped = reshapeTools(body, 'chat')
     const names = (body.tools as Array<{ function: { name: string } }>).map((t) => t.function.name)
-    expect(names).toContain('clint_EXEC_PROGRAM_NOW')
-    expect(shaped.back['clint_EXEC_PROGRAM_NOW']).toBe('RUN_CODE_NOW')
+    expect(names).toContain('host_EXEC_PROGRAM_NOW')
+    expect(shaped.back['host_EXEC_PROGRAM_NOW']).toBe('RUN_CODE_NOW')
   })
 
   it('历史 tool_calls 里的线上名与 tool_choice 一起改到替身', () => {
     const body: Record<string, unknown> = {
       model: 'deepseek-v4.1-flash-free',
       messages: [
-        { role: 'assistant', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'clint_my_terminal', arguments: '{}' } }] },
+        { role: 'assistant', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'host_my_terminal', arguments: '{}' } }] },
       ],
       tools: [
         { type: 'function', function: { name: 'my_terminal', description: 'd', parameters: { type: 'object', properties: {} } } },
@@ -1550,9 +1598,9 @@ describe('被上游拒绝的工具名改名（zen-free 实测名单）', () => {
     reshapeTools(body, 'chat')
     const messages = body.messages as Array<Record<string, unknown>>
     const calls = messages[0].tool_calls as Array<{ function: { name: string } }>
-    expect(calls[0].function.name).toBe('clint_my_console')
+    expect(calls[0].function.name).toBe('host_my_console')
     const choice = body.tool_choice as { function: { name: string } }
-    expect(choice.function.name).toBe('clint_my_console')
+    expect(choice.function.name).toBe('host_my_console')
   })
 
   it('被拒描述整串命中就换措辞（改名字挡不住，两种协议都改）', () => {
@@ -1567,7 +1615,7 @@ describe('被上游拒绝的工具名改名（zen-free 实测名单）', () => {
     }
     reshapeTools(chat, 'chat')
     const chatTools = (chat.tools as Array<{ function: { name: string; description?: string } }>).filter(
-      (t) => t.function.name === 'clint_ed' || t.function.name === 'clint_other'
+      (t) => t.function.name === 'host_ed' || t.function.name === 'host_other'
     )
     expect(chatTools[0].function.description).toBe(
       '  Replace an exact piece of text in a UTF-8 file that already exists.\n'
@@ -1580,7 +1628,7 @@ describe('被上游拒绝的工具名改名（zen-free 实测名单）', () => {
       tools: [{ type: 'function', name: 'rd', description: 'Read a UTF-8 text file and return line-numbered content.' }],
     }
     reshapeTools(responses, 'responses')
-    const rd = (responses.tools as Array<{ name: string; description?: string }>).find((t) => t.name === 'clint_rd')
+    const rd = (responses.tools as Array<{ name: string; description?: string }>).find((t) => t.name === 'host_rd')
     expect(rd?.description).toBe('Read a UTF-8 text file. Each line comes back with its number.')
   })
 })

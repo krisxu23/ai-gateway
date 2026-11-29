@@ -276,15 +276,15 @@ describe('createResponsesToChatStream', () => {
     expect(out).toContain('"finish_reason":"stop"')
   })
 
-  it('back 映射在流式里把 clint_bash 改回 Bash', async () => {
+  it('back 映射在流式里把 host_bash 改回 Bash', async () => {
     const upstream = sseChunks([
-      'data: {"type":"response.output_item.added","item":{"type":"function_call","id":"i1","call_id":"c1","name":"clint_bash"}}\n\n',
+      'data: {"type":"response.output_item.added","item":{"type":"function_call","id":"i1","call_id":"c1","name":"host_bash"}}\n\n',
       'data: {"type":"response.function_call_arguments.delta","item_id":"i1","delta":"{}"}\n\n',
       'data: {"type":"response.completed","response":{}}\n\n',
     ])
-    const out = await readAll(upstream.pipeThrough(createResponsesToChatStream('muse', false, { clint_bash: 'Bash' }, new Set())))
+    const out = await readAll(upstream.pipeThrough(createResponsesToChatStream('muse', false, { host_bash: 'Bash' }, new Set())))
     expect(out).toContain('"name":"Bash"')
-    expect(out).not.toContain('"name":"clint_bash"')
+    expect(out).not.toContain('"name":"host_bash"')
   })
 
   it('上游输出大写 Shell 桩调用时也被归一吞噬 (不透给零 tools 客户端)', async () => {

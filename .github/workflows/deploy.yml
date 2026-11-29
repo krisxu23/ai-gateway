@@ -54,9 +54,9 @@ jobs:
           fi
           if [ -z "$ADMIN_USERNAME_VAR" ]; then ADMIN_USERNAME_VAR="admin"; fi
           DEFAULT_URLS=(
-            "https://opencode.ai.cmliussss.net/zen/v1"
-            "https://opencode.fastly.cmliussss.net/zen/v1"
-            "https://opencode.gcore.cmliussss.net/zen/v1"
+            "https://opencode.ai.cmliussss.net/inference/v1"
+            "https://opencode.fastly.cmliussss.net/inference/v1"
+            "https://opencode.gcore.cmliussss.net/inference/v1"
           )
           MIRRORS_URL=$(IFS=','; echo "${DEFAULT_URLS[*]}")
           if [ -n "$EXTRA_URLS" ]; then MIRRORS_URL="$MIRRORS_URL,$EXTRA_URLS"; fi

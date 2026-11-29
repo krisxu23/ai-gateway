@@ -665,11 +665,11 @@ export function carriesOfficialPrompt(value: unknown): boolean {
   )
 }
 
-export const CLIENT_TOOL_PREFIX = 'clint_'
+export const CLIENT_TOOL_PREFIX = 'host_'
 export const TOOL_NAME_LIMIT = 64
 
 // 官方提示教的是 Code Mode（用 execute 调下面的工具），但这里实现不了任何官方内建：
-// 一个相信提示的模型会先调 execute、被 unknown tool 打回，之后才找到 clint_ 名。
+// 一个相信提示的模型会先调 execute、被 unknown tool 打回，之后才找到 host_ 名。
 // 提示自己的约定是 <system-reminder> 即 harness 指令，纠正就放在里面。
 // 名单读的是 body 当前的 tools —— 调用路径先改名再注入，所以列出的是线上真名。
 export function officialPromptWithToolNote(
@@ -1102,7 +1102,7 @@ export interface ShapedTools {
   hadClientTools: boolean
 }
 
-/** 就地塑形：客户端每个命名工具改名 clint_，追加完整官方 2.x 集，
+/** 就地塑形：客户端每个命名工具改名 host_，追加完整官方 2.x 集，
  *  并把 body 内所有引用改写一致。body.tools 为缺省时按空数组处理。 */
 export function reshapeTools(
   body: Record<string, unknown>,
@@ -1135,7 +1135,7 @@ export function reshapeTools(
   shaped.push(...officialToolset(protocol))
   body.tools = shaped
   rewriteToolReferences(body, protocol, renames)
-  // 最终线上名里若有被上游拒绝的名字（clint_ 前缀也挡不住 terminal/run_code
+  // 最终线上名里若有被上游拒绝的名字（host_ 前缀也挡不住 terminal/run_code
   // 这类子串命中），换替身出站，响应侧靠同一张 renames 表还原。
   renameRefusedWireTools(body, protocol, renames)
   return { renames, back: renames.toBack(), hadClientTools: tools.length > 0 }

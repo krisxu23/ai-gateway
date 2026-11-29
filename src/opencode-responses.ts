@@ -7,7 +7,7 @@
 // 网关全灭。免费档另要求会话身份头(x-opencode-session 等), 本项目
 // createRequestHeaders 已带。
 //
-// 工具塑形在 opencode-official.ts 的 reshapeTools 里做: 客户端工具改名 clint_、
+// 工具塑形在 opencode-official.ts 的 reshapeTools 里做: 客户端工具改名 host_、
 // 追加完整官方 2.x 集、改写 body 内所有引用。本文件只做 chat<->responses 双向
 // 翻译, 并按 back 还原线上名、把官方集工具调用吞噬掉。
 //
@@ -165,7 +165,7 @@ import { isOfficialToolName } from './opencode-official'
 /** 响应侧还原 + 吞噬判定。
  *  back 命中(线上名 → 客户端原名)的按客户端原名透传, 客户端据此调本地工具;
  *  没命中而名字落在官方 2.x 集里的, 一律是我们注入的、宿主实现不了的工具, 吞噬。
- *  back 键是 clint_ 前缀的线上名, 所以两个键值都是小写; 仍保留按原名查一次,
+ *  back 键是 host_ 前缀的线上名, 所以两个键值都是小写; 仍保留按原名查一次,
  *  兼容上游忽略 tools 数组直接吐客户端原名的情况。 */
 export function resolveCallName(
   raw: unknown,

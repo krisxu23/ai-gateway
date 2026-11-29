@@ -88,12 +88,12 @@ curl -s https://你的域名/zen/v1/chat/completions \
 
 ## 添加到项目
 
-部署好的镜像地址写入环境变量时，**必须包含 `/zen/v1` 路径**，因为项目代码会在此基础上拼接 `/chat/completions`、`/models` 等子路径。
+部署好的镜像地址写入环境变量时，**请使用 `/inference/v1` 路径**（旧 `/zen/v1` 也会由网关自动改写，但推荐直接填 `/inference/v1`），因为项目代码会在此基础上拼接 `/openai/v1/chat/completions`、`/models` 等子路径。
 
 ### 本地开发 `.dev.vars`
 
 ```
-OPENCODE_MIRRORS_URL=https://opencode-cf.yourdomain.com/zen/v1,https://opencode-fastly.yourdomain.com/zen/v1
+OPENCODE_MIRRORS_URL=https://opencode-cf.yourdomain.com/inference/v1,https://opencode-fastly.yourdomain.com/inference/v1
 ```
 
 ### Cloudflare Dashboard（手动部署）
@@ -101,8 +101,8 @@ OPENCODE_MIRRORS_URL=https://opencode-cf.yourdomain.com/zen/v1,https://opencode-
 Worker → **Settings** → **Variables** → 添加 `OPENCODE_MIRRORS_URL`
 
 ```
-https://opencode-cf.yourdomain.com/zen/v1
-https://opencode-fastly.yourdomain.com/zen/v1
+https://opencode-cf.yourdomain.com/inference/v1
+https://opencode-fastly.yourdomain.com/inference/v1
 ```
 
 ### GitHub Actions Variables（CI 部署）

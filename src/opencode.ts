@@ -154,7 +154,7 @@ function getMirrorOrder(urls: string[], random: () => number): string[] {
 
 
 function upstreamUrl(baseUrl: string, subPath: string, search = ''): string {
-  const base = baseUrl.replace(/\/+$/, '')
+  const base = normalizeOpenCodeBaseUrl(baseUrl).replace(/\/+$/, '')
   if (!base.endsWith('/inference/v1')) {
     return `${base}/${subPath.replace(/^\/+/, '')}${search}`
   }
@@ -412,17 +412,17 @@ export function traceHeadersFor(sessionId: string): { b3: string; traceparent: s
 
 function createRequestHeaders(
   apiKey: string,
-  _requestId: string,
+  requestId: string,
   sessionId: string,
   projectId: string,
   protocol: 'chat' | 'responses' | 'anthropic' = 'chat'
 ): Headers {
-  // 对齐 zen-free 插件抓的 OpenCode 2.2.5 出站头：Content-Type/Accept/
+  // 对齐 FreeRouterDesktop / OpenCode 2.x 出站头：Content-Type/Accept/
   // User-Agent/b3/traceparent/x-opencode-client（cli）；会话 ID 同时挂
   // x-opencode-session、x-opencode-session-id、x-session-affinity、
-  // x-session-id 四个头（同值）；删除 x-opencode-request；
-  // x-opencode-project 每请求随机 40 位 hex（同一请求的首发各腿共用；
-  // 腿内 429/传输重试时重铸，见 proxyOpenCodeUpstream 的 runLeg）。
+  // x-session-id 四个头（同值）；携带 x-opencode-request（msg_ 形状）；
+  // x-opencode-project 每请求随机 40 位 hex；Anthropic /messages 线改用
+  // x-api-key + anthropic-version（不带 Authorization Bearer）。
   const trace = traceHeadersFor(sessionId)
   const headers = new Headers({
     'Content-Type': 'application/json',
@@ -437,7 +437,13 @@ function createRequestHeaders(
     'x-session-affinity': sessionId,
     'x-session-id': sessionId,
   })
-  headers.set('Authorization', `Bearer ${apiKey}`)
+  if (requestId) headers.set('x-opencode-request', requestId)
+  if (protocol === 'anthropic') {
+    headers.set('x-api-key', apiKey)
+    headers.set('anthropic-version', '2023-06-01')
+  } else {
+    headers.set('Authorization', `Bearer ${apiKey}`)
+  }
   return headers
 }
 
@@ -449,7 +455,7 @@ function createRequestHeaders(
 
 
 /**
- * 上游免费档的 body 门禁: 强制 stream:true; 客户端工具改名为 clint_ 出站并
+ * 上游免费档的 body 门禁: 强制 stream:true; 客户端工具改名为 host_ 出站并
  * 追加官方 2.x 工具集, 引用与响应侧映射一起改写 (官方工具调用由下游吞噬)。
  *
  * 返回:
@@ -521,7 +527,7 @@ function applyFreeLaneGate(parsed: Record<string, unknown>): {
 
 
 /**
- * Responses 形态：按规格第7节塑形。工具改名 clint_、追加官方 12 集、改写引用。
+ * Responses 形态：按规格第7节塑形。工具改名 host_、追加官方 12 集、改写引用。
  * instructions 注入由调用方处理（proxyOpenCodeResponses）。
  */
 
@@ -922,7 +928,7 @@ function createStubSwallowingChatStream(
                   stubIndexes.add(idx)
                 }
               } else if (back[lower] || back[name]) {
-                // 客户端工具(已改名为 clint_*)：恢复原名
+                // 客户端工具(已改名为 host_*)：恢复原名
                 fn.name = back[lower] || back[name]
               }
               if (stubIndexes.has(idx)) {
@@ -1138,8 +1144,8 @@ async function requestUpstream(
   )
   let response: Response
   try {
-    const isResponses = options.subPath.endsWith('responses')
-    const isMessages = /\/messages$/.test(options.subPath)
+    const isResponses = /(?:^|\/)responses$/.test(options.subPath)
+    const isMessages = /(?:^|\/)messages$/.test(options.subPath)
     const protocol = isMessages ? 'anthropic' : isResponses ? 'responses' : 'chat'
     const headers = createRequestHeaders(apiKey, requestId, sessionId, projectId, protocol)
     if (options.modelHeader) headers.set('x-opencode-model', options.modelHeader)
