@@ -1457,6 +1457,30 @@ describe('proxyOpenCodeRequest: 腿内重试（FreeX B 类同步）', () => {
     expect(n).toBe(1)
   })
 
+  it('429 带超大 Retry-After（如日限 77840s）时不死等 120s，立即返回失败/切换出口', async () => {
+    let n = 0
+    const fetcher = async () => {
+      n += 1
+      return new Response('{"error":{"message":"FreeUsageLimitError"}}', {
+        status: 429,
+        headers: { 'retry-after': '77840' },
+      })
+    }
+    const t0 = Date.now()
+    const res = await proxyOpenCodeRequest({
+      baseUrl: 'https://opencode.example.com/inference/v1',
+      method: 'POST',
+      subPath: 'chat/completions',
+      mirrorUrls: [],
+      body: chatBody(),
+      apiKeys: [],
+      fetcher: fetcher as typeof fetch,
+    })
+    expect(res.status).toBe(429)
+    expect(n).toBe(1)
+    expect(Date.now() - t0).toBeLessThan(1000)
+  })
+
   it('403 不在腿内重试，但仍走匿名兜底链（换凭证≠重问）', async () => {
     const urls: string[] = []
     const fetcher = async (url: string | URL) => {

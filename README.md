@@ -58,7 +58,7 @@ npm install
 # 创建 .dev.vars（已 .gitignore）
 echo ADMIN_USERNAME=admin >> .dev.vars
 echo ADMIN_PASSWORD=your-password >> .dev.vars
-echo OPENCODE_MIRRORS_URL=https://opencode.ai.cmliussss.net/inference/v1,https://opencode.fastly.cmliussss.net/inference/v1,https://opencode.gcore.cmliussss.net/inference/v1 >> .dev.vars
+echo OPENCODE_MIRRORS_URL=https://opencode.fastly.cmliussss.net/inference/v1 >> .dev.vars
 
 # 启动本地开发服务器
 npm run dev
@@ -80,12 +80,10 @@ npm run bundle
 4. 部署完成后，进入 Worker 页面 → **Settings** → **Variables**，添加：
   - `ADMIN_USERNAME` — 管理后台登录用户名
   - `ADMIN_PASSWORD` — 管理后台登录密码
-  - `OPENCODE_MIRRORS_URL` — OpenCode 镜像地址列表，每行一个 URL 或用 `,` 分隔。默认三个公共镜像：
+  - `OPENCODE_MIRRORS_URL` — OpenCode 镜像地址列表，每行一个 URL 或用 `,` 分隔。默认公共镜像（注：原 `opencode.ai.cmliussss.net` 与 `opencode.gcore.cmliussss.net` 已返回 404 失效，仅保留可用节点；生产使用建议按 [`docs/opencode-cdn.md`](./docs/opencode-cdn.md) 自建独立出口）：
 
   ```
-  https://opencode.ai.cmliussss.net/inference/v1
   https://opencode.fastly.cmliussss.net/inference/v1
-  https://opencode.gcore.cmliussss.net/inference/v1
   ```
 
   > 以上镜像地址来源于 CM 大佬，在此表示感谢！也可按 [`docs/opencode-cdn.md`](./docs/opencode-cdn.md) 自建后替换。

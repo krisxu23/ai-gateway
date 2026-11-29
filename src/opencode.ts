@@ -80,9 +80,9 @@ export async function refreshOpenCodeVersion(fetcher: typeof fetch): Promise<voi
 export function opencodeUserAgent(_protocol: 'chat' | 'responses' | 'anthropic' = 'chat'): string {
   return `opencode/latest/${currentOpenCodeVersion()}/cli`
 }
-// 响应头超时（毫秒）：镜像逐个串行尝试，单个镜像最坏等待。30000ms（30s）足够
+// 响应头超时（毫秒）：镜像逐个串行尝试，单个镜像最坏等待。15000ms（15s）足够
 // 一个正常上游返回响应头，又能让挂掉的镜像快速放弃、换下一个出口。
-const OPENCODE_TIMEOUT_MS = 30000
+const OPENCODE_TIMEOUT_MS = 15000
 
 interface OpenCodeRequestOptions {
   baseUrl: string
@@ -1139,7 +1139,11 @@ async function requestUpstream(
   if (options.clientSignal?.aborted) controller.abort(options.clientSignal.reason)
   else options.clientSignal?.addEventListener('abort', onClientAbort)
   const timer = setTimeout(
-    () => controller.abort(new Error(`OpenCode 上游 ${OPENCODE_TIMEOUT_MS / 1000}s 内未返回响应头`)),
+    () => {
+      const err = new Error(`OpenCode 上游 ${OPENCODE_TIMEOUT_MS / 1000}s 内未返回响应头`)
+      err.name = 'AbortError'
+      controller.abort(err)
+    },
     OPENCODE_TIMEOUT_MS
   )
   let response: Response
@@ -1395,12 +1399,14 @@ async function proxyOpenCodeResponses(
 
 /** 腿内重试上限：FreeX 默认 2 次（OPENCODE_ZEN_FREE_RETRY_429 默认值）。 */
 const OPENCODE_RETRY_429_MAX = 2
-/** 首等：FreeX 默认 1200ms，之后倍增。 */
-const OPENCODE_RETRY_WAIT_FIRST_MS = 1200
-/** 倍增上限：FreeX 默认 5000ms。 */
-const OPENCODE_RETRY_WAIT_CEILING_MS = 5000
-/** Retry-After 命名窗口硬顶：FreeX 的 RETRY_WAIT_MAX_LIMIT_MS（120s）。 */
-const OPENCODE_RETRY_AFTER_MAX_MS = 120_000
+/** 首等：Workers 内快速退避，避免阻塞客户端超过请求超时。 */
+const OPENCODE_RETRY_WAIT_FIRST_MS = 800
+/** 倍增上限（毫秒）。 */
+const OPENCODE_RETRY_WAIT_CEILING_MS = 2500
+/** Retry-After 短窗口上限（毫秒）：Workers 单次 HTTP 请求内只等短窗口，不再空等 120s。 */
+const OPENCODE_RETRY_AFTER_MAX_MS = 5000
+/** 超过该阈值（如日限 77840s）说明当前出口配额已烧尽，直接放弃本腿并切下一个出口。 */
+const OPENCODE_RETRY_AFTER_SKIP_MS = 10_000
 
 // FreeX 的 IP 滥用措辞判定（provider.mjs 的 isIPAbuseRefusal）：
 // “abusive traffic”类措辞，或“free models aren't available”+“from your current
@@ -1591,9 +1597,14 @@ async function proxyOpenCodeUpstream(options: OpenCodeRequestOptions): Promise<R
       if (!retryable429 || attempt >= OPENCODE_RETRY_429_MAX) {
         return { kind: 'failure', failure }
       }
-      // Retry-After 只替换本次等待，不改退避表本身。
-      let hold = wait
       const named = parseRetryAfterHeaderMs(failure.headers.get('retry-after'))
+      // 上游返回长达数十分钟/数小时的 Retry-After（如日配额重置 77840s）时，
+      // 说明当前出口已耗尽，原地睡觉必致客户端超时；立刻返回让外层切换下一个出口。
+      if (named !== undefined && named > OPENCODE_RETRY_AFTER_SKIP_MS && options.retryWaitMsOverride === undefined) {
+        return { kind: 'failure', failure }
+      }
+      // Retry-After 只替换本次短等待，不改退避表本身。
+      let hold = wait
       if (named !== undefined) hold = Math.min(named, OPENCODE_RETRY_AFTER_MAX_MS)
       currentSessionId = generateOpenCodeId('ses')
       currentProjectId = randomProjectId()
@@ -1624,7 +1635,9 @@ async function proxyOpenCodeUpstream(options: OpenCodeRequestOptions): Promise<R
       lastTransportError = outcome.error
       continue
     }
-    mirrorFailure = outcome.failure
+    if (!mirrorFailure || outcome.failure.status !== 404) {
+      mirrorFailure = outcome.failure
+    }
   }
 
   // 兜底：官方匿名额度。当“没有配置任何 Key”时（全新部署），官方带 Key 的
