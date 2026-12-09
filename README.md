@@ -26,11 +26,11 @@
 |---|---|
 | 请求头 | `User-Agent: opencode/latest/<版本>/cli`（版本每 6 小时从官方 `update/api/latest/cli/npm` 刷新，取不到时用 2.2.5；所有协议统一，1.x 通道已于 2026-10-25 退役）；`x-opencode-client: cli`；`x-opencode-request` 每请求携带 `msg_` ID；会话 ID 同时挂 `x-opencode-session` / `x-opencode-session-id` / `x-session-affinity` / `x-session-id` 四个头（同值）；`x-opencode-project` 每请求随机 40 位 hex；b3 + traceparent 链路头；`Authorization: Bearer public`（Anthropic `/messages` 改用 `x-api-key` + `anthropic-version`） |
 | Session | `ses_` + 12 位小写 hex（当前时间戳，上游按 `~current` 降序校验）+ 14 位 base62（官方标识符格式）；按「首条 user 文本」缓存复用 30 分钟，兼顾时间戳风控与上游 Prompt 缓存命中 |
-| Body 门禁 | 强制上游 `stream:true`；客户端工具全部改名 `host_` 前缀发上游（响应按映射改回原名），并追加完整官方 2.x 工具集（12 个）与官方系统提示词；官方工具调用在响应侧一律吞噬；被上游免费档拒绝的工具名（含 `terminal`/`run_code` 子串，及 `ReportFindings`+`ScheduleWakeup` 等成对名）与三条被拒描述换替身（对齐 zen-free 0.1.28）；chat 补 `max_completion_tokens=32000` 并固定 JSON 键序；responses 路径只认 `"auto"`，统一归一 |
+| Body 门禁 | 强制上游 `stream:true`；客户端工具全部改名 `host_` 前缀发上游（响应按映射改回原名），并追加完整官方 2.x 工具集（12 个）与官方系统提示词；官方工具调用在响应侧一律吞噬；被上游免费档拒绝的工具名（含 `terminal`/`run_code` 子串、`ReportFindings`+`ScheduleWakeup`、`exec_command`+`write_stdin`、`collaboration__spawn_agent`+`collaboration__wait_agent`、`context_notes`+`new_context` 等成对名、`edit`/`read` 特定参数组合）与三条被拒描述换替身（对齐 zen-free 0.1.34）；chat 补 `max_completion_tokens=32000` 并固定 JSON 键序；responses 路径只认 `"auto"`，统一归一 |
 | 非流式兼容 | 客户端 `stream:false` 时，网关把上游 SSE 拼回单个 `chat.completion` JSON |
 | Responses 家族 | `muse-*-free` 在上游只提供 Responses 接口（走 chat 会 500），网关自动改写为 `/responses` 请求并双向翻译；`max_tokens` 自动补足上游下限 16；`reasoning_effort` 默认 `low`（可用 `reasoning_effort` 覆盖 minimal/low/medium/high/xhigh） |
 
-> 上游模型阵容经常变动（有模型会下线），可在管理后台从镜像/官方拉取最新模型列表一键添加。2026-11 免费模型列表：`big-pickle`、`mimo-v2.6-flash-free`、`deepseek-v4.1-flash-free`、`iceman-free`、`beam-free`、`flint-40b-free`、`nemotron-3.5-super-vl-free`、`nemotron-3.5-lightning-free`、`hy4-flash-free`、`seaglass-alpha-free`（`jev-1.13-free` 为 decision 判定模型）。
+> 上游模型阵容经常变动（有模型会下线），可在管理后台从镜像/官方拉取最新模型列表一键添加。2026-12 免费模型列表：`big-pickle`、`mimo-v2.6-flash-free`、`deepseek-v4.1-flash-free`、`iceman-free`、`flint-40b-free`、`nemotron-3.5-super-vl-free`、`nemotron-3.5-lightning-free`、`hy4-flash-free`、`seaglass-alpha-free`、`subq-savant-1.4-free`、`muse-ember-1.1-free`（`jev-1.13-free` 为 decision 判定模型）。
 >
 > 推理型模型注意：`max_tokens` 给太小（如个位数）时预算会被推理全吃掉导致正文为空，建议给到 512 以上。
 

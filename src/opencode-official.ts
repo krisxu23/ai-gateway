@@ -599,16 +599,20 @@ function officialEnvBlock(directory: string): string {
   ].join('\n')
 }
 
-const ABSOLUTE_PATH = String.raw`((?:~?/|[A-Za-z]:[\\/]|\\\\)[^\s\`'"<>]*)`
+const DIR_ROOT = String.raw`(?:~?/|[A-Za-z]:[\\/]|\\\\)`
+const ABSOLUTE_PATH = String.raw`(${DIR_ROOT}[^\s\`'"<>]*)`
 const STATED_DIRECTORY_PATTERNS = [
-  new RegExp(String.raw`<cwd>\s*${ABSOLUTE_PATH}\s*</cwd>`),
+  new RegExp(String.raw`<cwd>\s*(${DIR_ROOT}[^\n\`'"<>]*?)\s*</cwd>`),
+  new RegExp(String.raw`working directory(?: is)?:?[ \t]+\`(${DIR_ROOT}[^\n\`]*?)\``, 'i'),
+  new RegExp(String.raw`working directory(?: is)?:?[ \t]+(${DIR_ROOT}[^\n\`'"<>(]*?)[ \t]*(?:\r?$)`, 'im'),
   new RegExp(String.raw`working directory(?: is)?:?\s+\`?${ABSOLUTE_PATH}`, 'i'),
+  new RegExp(String.raw`current working directory is\s+\`(${DIR_ROOT}[^\n\`]*?)\``, 'i'),
   new RegExp(String.raw`current working directory is\s+\`?${ABSOLUTE_PATH}`, 'i'),
 ]
 
 /** 从客户端自己的文本（系统提示、首条用户消息）里提取它报的工作目录：
- *  Codex 的 <cwd>、"Working directory: ..."、"the current working directory
- *  is ..." 三种说法。只有绝对路径算数，尾随标点剥掉。 */
+ *  支持含空格目录（<cwd>...</cwd>、反引号包裹及独立行尾路径）以及行内句式，
+ *  只有绝对路径算数，尾随标点剥掉。 */
 export function extractStatedDirectory(texts: Array<string | undefined>): string | undefined {
   for (const text of texts) {
     if (!text) continue
@@ -888,6 +892,19 @@ const REFUSED_TOGETHER: Array<{ names: string[]; as: Record<string, string> }> =
     names: ['AmendWorkflow', 'FillWorkflowHole'],
     as: { AmendWorkflow: 'workflow_amend', FillWorkflowHole: 'workflow_answer' },
   },
+  // Codex 0.167.0 成对工具（zen-free 0.1.32）
+  { names: ['exec_command', 'write_stdin'], as: { write_stdin: 'stdin_write' } },
+  {
+    names: ['collaboration__spawn_agent', 'collaboration__wait_agent'],
+    as: { collaboration__wait_agent: 'agent_hold' },
+  },
+  // omp 上下文成对工具（zen-free 0.1.34）
+  { names: ['context_notes', 'new_context'], as: { context_notes: 'session_notes' } },
+]
+// 名字配特定参数名一起被拒（zen-free 0.1.32）：edit/read 带特定参数名时换替身。
+const REFUSED_WITH_PARAMETERS: Array<{ name: string; parameters: string[]; as: string }> = [
+  { name: 'edit', parameters: ['old_string', 'new_string'], as: 'text_replace' },
+  { name: 'read', parameters: ['file_path', 'offset', 'limit'], as: 'file_view' },
 ]
 // 名字里只要含这个词（任意大小写）就拒：按原大小写形态换成替身词。
 const REFUSED_WORDS: Array<{ word: RegExp; as: string }> = [
@@ -928,12 +945,43 @@ function inCaseOf(found: string, word: string): string {
   return word
 }
 
-function servedToolName(name: string, taken: Set<string>): string | undefined {
-  for (const rule of REFUSED_TOGETHER)
-    if (Object.hasOwn(rule.as, name) && rule.names.every((other) => taken.has(other))) return rule.as[name]
+function stripClientPrefix(name: string): { prefix: string; base: string } {
+  if (name.startsWith(CLIENT_TOOL_PREFIX)) {
+    return { prefix: CLIENT_TOOL_PREFIX, base: name.slice(CLIENT_TOOL_PREFIX.length) }
+  }
+  return { prefix: '', base: name }
+}
+
+function servedToolName(
+  name: string,
+  taken: Set<string>,
+  bareTaken: Set<string>,
+  parameters?: Set<string>
+): string | undefined {
+  const { prefix, base } = stripClientPrefix(name)
+  for (const rule of REFUSED_TOGETHER) {
+    if (Object.hasOwn(rule.as, name) && rule.names.every((other) => taken.has(other))) {
+      return rule.as[name]
+    }
+    if (prefix && Object.hasOwn(rule.as, base) && rule.names.every((other) => bareTaken.has(other))) {
+      return prefix + rule.as[base]
+    }
+  }
+  for (const rule of REFUSED_WITH_PARAMETERS) {
+    if (!rule.parameters.every((key) => parameters?.has(key))) continue
+    if (rule.name === name) return rule.as
+    if (prefix && rule.name === base) return prefix + rule.as
+  }
   let served = name
   for (const { word, as } of REFUSED_WORDS) served = served.replace(word, (found) => inCaseOf(found, as))
   return served === name ? undefined : served
+}
+
+function toolParameterNames(protocol: 'chat' | 'responses', tool: unknown): Set<string> | undefined {
+  if (!isTable(tool)) return undefined
+  const holder = protocol === 'chat' ? (isTable(tool.function) ? tool.function : tool) : tool
+  if (!isTable(holder) || !isTable(holder.parameters) || !isTable(holder.parameters.properties)) return undefined
+  return new Set(Object.keys(holder.parameters.properties))
 }
 
 function renameByMap(container: unknown, served: Map<string, string>): void {
@@ -994,15 +1042,21 @@ export function renameRefusedWireTools(
 ): number {
   const tools = Array.isArray(body.tools) ? (body.tools as unknown[]) : []
   const taken = new Set<string>()
+  const bareTaken = new Set<string>()
+  const parametersOf = new Map<string, Set<string>>()
   for (const tool of tools) {
     const name = clientNameOf(protocol, tool)
-    if (name !== undefined) taken.add(name)
+    if (name === undefined) continue
+    taken.add(name)
+    bareTaken.add(stripClientPrefix(name).base)
+    const params = toolParameterNames(protocol, tool)
+    if (params) parametersOf.set(name, params)
   }
   if (taken.size === 0) return 0
   const served = new Map<string, string>()
   const renamedTo = new Map<string, string>()
   for (const name of taken) {
-    const wanted = servedToolName(name, taken)
+    const wanted = servedToolName(name, taken, bareTaken, parametersOf.get(name))
     if (!wanted) continue
     let alias = wanted
     for (let i = 2; taken.has(alias) || renamedTo.has(alias); i++) alias = `${wanted}_${i}`

@@ -1655,12 +1655,93 @@ describe('被上游拒绝的工具名改名（zen-free 实测名单）', () => {
     const rd = (responses.tools as Array<{ name: string; description?: string }>).find((t) => t.name === 'host_rd')
     expect(rd?.description).toBe('Read a UTF-8 text file. Each line comes back with its number.')
   })
+
+  it('成对拒绝名（Codex 0.167.0 与 omp 19.1.1）同时出现时换替身，单独出现不动', () => {
+    const body: Record<string, unknown> = {
+      model: 'deepseek-v4.1-flash-free',
+      messages: [],
+      tools: [
+        { type: 'function', function: { name: 'exec_command', description: 'd', parameters: { type: 'object', properties: {} } } },
+        { type: 'function', function: { name: 'write_stdin', description: 'd', parameters: { type: 'object', properties: {} } } },
+        { type: 'function', function: { name: 'collaboration__spawn_agent', description: 'd', parameters: { type: 'object', properties: {} } } },
+        { type: 'function', function: { name: 'collaboration__wait_agent', description: 'd', parameters: { type: 'object', properties: {} } } },
+        { type: 'function', function: { name: 'context_notes', description: 'd', parameters: { type: 'object', properties: {} } } },
+        { type: 'function', function: { name: 'new_context', description: 'd', parameters: { type: 'object', properties: {} } } },
+      ],
+    }
+    const shaped = reshapeTools(body, 'chat')
+    const names = (body.tools as Array<{ function: { name: string } }>).map((t) => t.function.name)
+    expect(names).toContain('host_stdin_write')
+    expect(names).toContain('host_agent_hold')
+    expect(names).toContain('host_session_notes')
+    expect(names).not.toContain('host_write_stdin')
+    expect(names).not.toContain('host_collaboration__wait_agent')
+    expect(names).not.toContain('host_context_notes')
+    expect(shaped.back['host_stdin_write']).toBe('write_stdin')
+    expect(shaped.back['host_agent_hold']).toBe('collaboration__wait_agent')
+    expect(shaped.back['host_session_notes']).toBe('context_notes')
+
+    const alone: Record<string, unknown> = {
+      model: 'deepseek-v4.1-flash-free',
+      messages: [],
+      tools: [
+        { type: 'function', function: { name: 'context_notes', description: 'd', parameters: { type: 'object', properties: {} } } },
+      ],
+    }
+    reshapeTools(alone, 'chat')
+    const aloneNames = (alone.tools as Array<{ function: { name: string } }>).map((t) => t.function.name)
+    expect(aloneNames).toContain('host_context_notes')
+  })
+
+  it('edit/read 命中特定参数名组合时换替身（zen-free 0.1.32）', () => {
+    const body: Record<string, unknown> = {
+      model: 'deepseek-v4.1-flash-free',
+      messages: [],
+      tools: [
+        {
+          type: 'function',
+          function: {
+            name: 'edit',
+            description: 'd',
+            parameters: { type: 'object', properties: { file_path: { type: 'string' }, old_string: { type: 'string' }, new_string: { type: 'string' } } },
+          },
+        },
+        {
+          type: 'function',
+          function: {
+            name: 'read',
+            description: 'd',
+            parameters: { type: 'object', properties: { file_path: { type: 'string' }, offset: { type: 'number' }, limit: { type: 'number' } } },
+          },
+        },
+        {
+          type: 'function',
+          function: {
+            name: 'other',
+            description: 'd',
+            parameters: { type: 'object', properties: { old_string: { type: 'string' }, new_string: { type: 'string' } } },
+          },
+        },
+      ],
+    }
+    const shaped = reshapeTools(body, 'chat')
+    const names = (body.tools as Array<{ function: { name: string } }>).map((t) => t.function.name)
+    expect(names).toContain('host_text_replace')
+    expect(names).toContain('host_file_view')
+    expect(names).toContain('host_other')
+    expect(shaped.back['host_text_replace']).toBe('edit')
+    expect(shaped.back['host_file_view']).toBe('read')
+  })
 })
 
 describe('env 块目录提取（zen-free：写死占位目录会被当指纹）', () => {
-  it('extractStatedDirectory 识别 <cwd> 与 Working directory 两种说法', () => {
+  it('extractStatedDirectory 识别 <cwd>、Working directory 及含空格路径', () => {
     expect(extractStatedDirectory(['<cwd>/home/kris/proj</cwd>'])).toBe('/home/kris/proj')
+    expect(extractStatedDirectory(['<cwd>C:\\Users\\First Last\\proj</cwd>'])).toBe('C:\\Users\\First Last\\proj')
     expect(extractStatedDirectory(['Working directory: C:\\work\\app'])).toBe('C:\\work\\app')
+    expect(extractStatedDirectory(['Working directory: C:\\Users\\First Last'])).toBe('C:\\Users\\First Last')
+    expect(extractStatedDirectory(['Working directory: `~/My Project`'])).toBe('~/My Project')
+    expect(extractStatedDirectory(['Working directory: /src (a git repo)'])).toBe('/src')
     expect(extractStatedDirectory(['no directory here'])).toBeUndefined()
     expect(extractStatedDirectory(['Working directory: relative/path'])).toBeUndefined()
   })
