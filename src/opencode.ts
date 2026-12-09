@@ -1,5 +1,5 @@
 import type { ApiKeyEntry, Env } from './types'
-import { readCappedBytes } from './http'
+import { applyClientRetryAfterCap, dropLoneCrEscapes, readCappedBytes } from './http'
 import {
   chatBodyToResponsesBody,
   createResponsesToChatStream,
@@ -621,11 +621,30 @@ function consumeSseBytes(buf: Uint8Array, st: CollapseState): { rest: Uint8Array
 }
 
 /** 解析单个 SSE 事件块（不含结尾空行），把增量并入状态 */
+function parseBareErrorPayload(line: string): Record<string, unknown> | null {
+  if (!line.startsWith('{')) return null
+  try {
+    const obj = JSON.parse(line) as Record<string, unknown>
+    if (obj && typeof obj === 'object' && !Array.isArray(obj) && (obj.error !== undefined || obj.type === 'error')) {
+      return obj
+    }
+  } catch {
+    // 非完整 JSON 行忽略
+  }
+  return null
+}
+
 function applySseEvent(rawEvent: string, st: CollapseState): void {
   for (const rawLine of rawEvent.split('\n')) {
     const line = rawLine.replace(/\r$/, '').trim()
-    if (!line.startsWith('data:')) continue
-    const data = line.slice(5).trim()
+    let data: string
+    if (line.startsWith('data:')) {
+      data = line.slice(5).trim()
+    } else if (parseBareErrorPayload(line)) {
+      data = line
+    } else {
+      continue
+    }
     if (data === '[DONE]') { st.done = true; return }
     let evt: Record<string, unknown>
     try { evt = JSON.parse(data) as Record<string, unknown> } catch { continue }
@@ -812,7 +831,7 @@ export async function collapseChatSseToJson(
     if (name && (back[lower] || back[name])) {
       fn.name = back[lower] || back[name]
     }
-    fn.arguments = argBufs[i] ?? ''
+    fn.arguments = dropLoneCrEscapes(argBufs[i] ?? '')
   }
   // 桩判定: 未在 back 映射的官方集工具一律视为注入的工具并吞噬
   const isStub = (name: string) => {
@@ -956,6 +975,9 @@ function createStubSwallowingChatStream(
                 continue
               }
             }
+            if (typeof fn.arguments === 'string' && fn.arguments.includes('\\r')) {
+              fn.arguments = dropLoneCrEscapes(fn.arguments)
+            }
             if (idx < 0) keptUnindexed = true
             kept.push(call)
           }
@@ -1000,9 +1022,16 @@ function createStubSwallowingChatStream(
   const emitBlock = (controller: TransformStreamDefaultController<Uint8Array>, raw: string) => {
     const block = raw.replace(/\r/g, '')
     // 不含 data 字段的事件(注释 / event: 字段)整段原样透传，保留 SSE 的
-    // 空行分隔语义，避免与后续 data 行併进同一个事件
+    // 空行分隔语义，避免与后续 data 行併进同一个事件；若上游直接发裸 JSON 错误行则包上 data: 前缀
     if (!block.split('\n').some((line) => line.trim().startsWith('data:'))) {
-      if (block.trim()) controller.enqueue(encoder.encode(`${block}\n\n`))
+      const trimmed = block.trim()
+      if (!trimmed) return
+      if (parseBareErrorPayload(trimmed)) {
+        const out = handleData(trimmed, controller)
+        if (out !== null) controller.enqueue(encoder.encode(`data: ${out}\n\n`))
+        return
+      }
+      controller.enqueue(encoder.encode(`${block}\n\n`))
       return
     }
     for (const line of block.split('\n')) emitLine(controller, line)
@@ -1104,10 +1133,11 @@ async function storeFailure(response: Response): Promise<StoredFailure> {
 }
 
 function restoreFailure(failure: StoredFailure): Response {
+  const headers = applyClientRetryAfterCap(failure.headers, failure.status)
   return new Response(failure.body, {
     status: failure.status,
     statusText: failure.statusText,
-    headers: failure.headers,
+    headers,
   })
 }
 

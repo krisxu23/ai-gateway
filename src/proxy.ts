@@ -1,8 +1,15 @@
 import { Context } from 'hono'
+import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { getProvider, getProviders } from './storage'
-import { readCappedText } from './http'
+import {
+  applyClientRetryAfterCap,
+  closestIds,
+  protocolError,
+  readCappedText,
+  sanitizeRequestBody,
+} from './http'
 import { KV_KEYS, KEY_HEALTH_COOLDOWN_MS, KEY_HEALTH_MAX_FAILURES } from './config'
-import type { Env, ProxyRequestBody } from './types'
+import type { Env, Model, Provider, ProxyRequestBody } from './types'
 import { isOpenCodeProvider, normalizeOpenCodeBaseUrl, proxyOpenCodeRequest, resolveOpenCodeUrls } from './opencode'
 
 // ===== Key 健康状态类型和辅助函数 =====
@@ -261,9 +268,7 @@ export async function handleProxy(c: Context<{ Bindings: Env }>) {
     // GET / HEAD 无请求体: 直接给出明确错误而不是让 c.req.json() 抛
     // SyntaxError 落进 500。其余方法再尝试解析 JSON body。
     if (c.req.method === 'GET' || c.req.method === 'HEAD') {
-      return c.json({
-        error: { message: '该端点仅支持 POST（GET 请求请使用 /v1/models）', type: 'invalid_request_error' },
-      }, 405)
+      return protocolError(c, 405, '该端点仅支持 POST（GET 请求请使用 /v1/models）')
     }
 
     let body: ProxyRequestBody
@@ -271,68 +276,56 @@ export async function handleProxy(c: Context<{ Bindings: Env }>) {
       body = await c.req.json<ProxyRequestBody>()
     } catch {
       // 请求体不是合法 JSON（或为空）：返回 400 而非 onError 的 500
-      return c.json({
-        error: { message: '请求体必须是合法的 JSON', type: 'invalid_request_error' },
-      }, 400)
+      return protocolError(c, 400, '请求体必须是合法的 JSON')
     }
     if (!body || typeof body !== 'object') {
-      return c.json({ error: { message: '请求体必须是 JSON 对象', type: 'invalid_request_error' } }, 400)
+      return protocolError(c, 400, '请求体必须是 JSON 对象')
     }
     const model = body.model
 
     // model 非字符串（123/null）时 parseModelId 内 indexOf 会抛 TypeError → 500
     if (!model || typeof model !== 'string') {
-      return c.json({ error: { message: '缺少 model 参数', type: 'invalid_request_error' } }, 400)
+      return protocolError(c, 400, '缺少 model 参数')
     }
 
     const parsed = parseModelId(model)
     if (!parsed) {
-      return c.json({
-        error: {
-          message: `模型格式错误 "${model}"，请使用 提供商ID/模型ID 格式`,
-          type: 'invalid_request_error',
-        },
-      }, 400)
+      return protocolError(c, 400, `模型格式错误 "${model}"，请使用 提供商ID/模型ID 格式`)
     }
 
     const { providerId, modelId } = parsed
     const provider = await getProvider(c.env, providerId)
 
     if (!provider) {
-      return c.json({
-        error: { message: `提供商 "${providerId}" 不存在`, type: 'invalid_request_error' },
-      }, 404)
+      const providers = await getProviders(c.env)
+      const suggs = closestIds(providerId, providers.filter((p) => p.enabled).map((p) => p.id))
+      const hint = suggs.length > 0 ? `（您是否想要: ${suggs.join(', ')}？）` : ''
+      return protocolError(c, 404, `提供商 "${providerId}" 不存在${hint}`, 'not_found_error')
     }
 
     if (!provider.enabled) {
-      return c.json({
-        error: { message: `提供商 "${provider.name}" 已禁用`, type: 'provider_disabled' },
-      }, 403)
+      return protocolError(c, 403, `提供商 "${provider.name}" 已禁用`, 'provider_disabled')
     }
 
     // baseUrl 可能被人工改成非字符串（读取侧已兜成空串），空值没法拼上游地址，
     // 提前给一个可读的上游错误，而不是让 URL 拼接抛异常变成裸 500
     if (!provider.baseUrl.trim()) {
-      return c.json({
-        error: { message: `提供商 "${provider.name}" 未配置有效的 baseUrl`, type: 'provider_misconfigured' },
-      }, 502)
+      return protocolError(c, 502, `提供商 "${provider.name}" 未配置有效的 baseUrl`, 'provider_misconfigured')
     }
 
     const modelConfig = provider.models.find((m) => m.id === modelId)
     if (!modelConfig) {
-      return c.json({
-        error: { message: `模型 "${modelId}" 未在提供商 "${provider.name}" 中配置`, type: 'invalid_request_error' },
-      }, 404)
+      const suggs = closestIds(modelId, provider.models.filter((m) => m.enabled).map((m) => m.id))
+      const hint = suggs.length > 0 ? `（您是否想要: ${suggs.join(', ')}？）` : ''
+      return protocolError(c, 404, `模型 "${modelId}" 未在提供商 "${provider.name}" 中配置${hint}`, 'not_found_error')
     }
     if (!modelConfig.enabled) {
-      return c.json({
-        error: { message: `模型 "${modelId}" 已禁用`, type: 'model_disabled' },
-      }, 403)
+      return protocolError(c, 403, `模型 "${modelId}" 已禁用`, 'model_disabled')
     }
 
     // k?.enabled: 兼容历史上已写入 KV 的脏数据（写入侧已由 normalizeArray 拦截）
     const enabledKeys = provider.apiKeys.filter((k) => k?.enabled)
-    const forwardBody = { ...body, model: modelId }
+    const forwardBody = sanitizeRequestBody({ ...body, model: modelId })
     // 序列化只做一次：下面 OpenCode 分支与 Key 重试循环用的是同一份 body，
     // 循环里重复 stringify 会让大 body 在每次换 Key 时多付一遍编解码成本。
     const forwardBodyText = JSON.stringify(forwardBody)
@@ -364,9 +357,7 @@ export async function handleProxy(c: Context<{ Bindings: Env }>) {
     }
 
     if (enabledKeys.length === 0) {
-      return c.json({
-        error: { message: `提供商 "${provider.name}" 未配置可用的 API Key`, type: 'configuration_error' },
-      }, 500)
+      return protocolError(c, 500, `提供商 "${provider.name}" 未配置可用的 API Key`, 'configuration_error')
     }
 
     const cleanBase = provider.baseUrl.replace(/\/+$/, '')
@@ -545,6 +536,10 @@ export async function handleProxy(c: Context<{ Bindings: Env }>) {
       // key_exhausted 去换 Key（实际只需稍后重试）
       const rateLimited = lastError.status === 429
       const { raw } = await readErrorBody(lastError)
+      const status = clampErrorStatus(lastError.status)
+      const extraHeaders = rateLimited
+        ? Object.fromEntries(applyClientRetryAfterCap(new Headers(), 429, lastError.headers.get('retry-after')).entries())
+        : undefined
       return c.json({
         error: {
           message: rateLimited
@@ -553,19 +548,30 @@ export async function handleProxy(c: Context<{ Bindings: Env }>) {
           type: rateLimited ? 'rate_limited' : 'key_exhausted',
           detail: (raw || '所有 API Key 均失败').substring(0, 500),
         },
-      }, clampErrorStatus(lastError.status) as Parameters<typeof c.json>[1])
+      }, status as ContentfulStatusCode, extraHeaders)
     }
 
-    return c.json({
-      error: { message: '没有可用的 API Key', type: 'configuration_error' },
-    }, 500)
+    return protocolError(c, 500, '没有可用的 API Key', 'configuration_error')
   } catch (err) {
     // 内部错误原文（可能含 KV/上游主机名）只进日志：透给调用方既是信息泄露，
     // 也让客户端拿到不该出现的错误文案
     console.error('[proxy] 转发内部错误:', err)
-    return c.json({
-      error: { message: '网关内部错误，请稍后重试', type: 'server_error' },
-    }, 500)
+    return protocolError(c, 500, '网关内部错误，请稍后重试', 'server_error')
+  }
+}
+
+function formatModelEntry(p: Provider, m: Model, created: number) {
+  return {
+    id: `${p.id}/${m.id}`,
+    provider: p.id,
+    provider_name: p.name,
+    object: 'model',
+    created,
+    owned_by: p.id,
+    ...(m.contextWindow !== undefined ? { context_window: m.contextWindow } : {}),
+    ...(m.maxOutput !== undefined ? { max_output: m.maxOutput } : {}),
+    ...(m.vision !== undefined ? { vision: m.vision } : {}),
+    ...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}),
   }
 }
 
@@ -580,15 +586,39 @@ export async function handleModels(c: Context<{ Bindings: Env }>) {
     .flatMap((p) =>
       p.models
         .filter((m) => m.enabled)
-        .map((m) => ({
-          id: `${p.id}/${m.id}`,
-          provider: p.id,
-          provider_name: p.name,
-          object: 'model',
-          created,
-          owned_by: p.id,
-        }))
+        .map((m) => formatModelEntry(p, m, created))
     )
 
   return c.json({ object: 'list', data })
+}
+
+/** 处理 GET /v1/models/:id — 返回单个已启用模型对象，不存在时给出最接近模型建议 */
+export async function handleModelById(c: Context<{ Bindings: Env }>) {
+  const rawTail = new URL(c.req.url).pathname.replace(/^\/v1\/models\//, '').replace(/\/+$/, '')
+  let modelId = rawTail
+  try {
+    modelId = decodeURIComponent(rawTail)
+  } catch {
+    // 非法百分号编码保持原串走 404
+  }
+  const providers = await getProviders(c.env)
+  const created = Math.floor(Date.now() / 1000)
+  const rows = providers
+    .filter((p) => p.enabled && p.baseUrl.trim() !== '')
+    .flatMap((p) =>
+      p.models
+        .filter((m) => m.enabled)
+        .map((m) => formatModelEntry(p, m, created))
+    )
+
+  const exact = rows.find((r) => r.id === modelId)
+  if (exact) {
+    return c.json(exact)
+  }
+  const suggs = closestIds(modelId, rows.map((r) => r.id))
+  const hint = suggs.length > 0 ? `; did you mean ${suggs.join(', ')}?` : ''
+  return c.json(
+    { error: { message: `模型 "${modelId}" 不存在${hint}`, type: 'not_found_error' } },
+    404
+  )
 }

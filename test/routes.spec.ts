@@ -4,7 +4,7 @@
 //       管理台鉴权中间件（401 JSON 与重定向）、会话建立/注销、seedInitialData 分支。
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
-import { clearHealthCache, handleModels, handleProxy } from '../src/proxy'
+import { clearHealthCache, handleModelById, handleModels, handleProxy } from '../src/proxy'
 import { adminAuthMiddleware, clearLoginFailures, handleLogin, handleLogout, proxyKeyAuthMiddleware, setLoginFailDelayMs } from '../src/auth'
 import { handleCreateProvider, handleDeleteProvider, handleGetProxyKeys, handleStatus, handleTestKeyNew, handleUpdateProvider } from '../src/admin'
 import {
@@ -62,6 +62,7 @@ function makeApp() {
   const app = new Hono<{ Bindings: TestEnv }>()
   app.use('/v1/*', proxyKeyAuthMiddleware)
   app.get('/v1/models', handleModels)
+  app.get('/v1/models/*', handleModelById)
   app.all('/v1/*', handleProxy)
   app.use('/admin/*', adminAuthMiddleware)
   app.get('/admin', (c) => c.text('ADMIN'))
@@ -1005,5 +1006,142 @@ describe('转发：协议与路径保真（anthropic / 子路径 / 尾随斜杠�
     const res = await makeApp().request('/v1/chat/completions', chatInit(), env)
     expect(res.status).toBe(200)
     expect(seenUrl).toBe('https://up.example.com/v1/chat/completions')
+  })
+})
+
+describe('基础网关增强：单模型端点 / 协议错误 / Retry-After 裁剪 / 载荷净化', () => {
+  it('GET /v1/models/:id 返回单个模型，未知模型附 closestIds 建议', async () => {
+    const env = makeEnv()
+    await seedValidKey(env)
+    await setProviders(env, [
+      makeProvider({ models: [{ id: 'gpt-4o', enabled: true, contextWindow: 128000, vision: true }] }),
+    ])
+    const app = makeApp()
+
+    const okRes = await app.request('/v1/models/p1/gpt-4o', { headers: { Authorization: `Bearer ${VALID_KEY}` } }, env)
+    expect(okRes.status).toBe(200)
+    const okBody = (await okRes.json()) as { id: string; context_window?: number; vision?: boolean }
+    expect(okBody.id).toBe('p1/gpt-4o')
+    expect(okBody.context_window).toBe(128000)
+    expect(okBody.vision).toBe(true)
+
+    const missRes = await app.request('/v1/models/p1/gpt-4p', { headers: { Authorization: `Bearer ${VALID_KEY}` } }, env)
+    expect(missRes.status).toBe(404)
+    const missBody = (await missRes.json()) as { error: { message: string } }
+    expect(missBody.error.message).toContain('did you mean p1/gpt-4o?')
+  })
+
+  it('/v1/messages 路径的 401/404 返回 Anthropic 协议错误体', async () => {
+    const env = makeEnv()
+    await seedValidKey(env)
+    await setProviders(env, [makeProvider()])
+    const app = makeApp()
+
+    const unauth = await app.request('/v1/messages', { method: 'POST', body: '{}' }, env)
+    expect(unauth.status).toBe(401)
+    const unauthBody = (await unauth.json()) as { type: string; error: { type: string } }
+    expect(unauthBody.type).toBe('error')
+    expect(unauthBody.error.type).toBe('authentication_error')
+
+    const missingModel = await app.request('/v1/messages', {
+      method: 'POST',
+      headers: { 'x-api-key': VALID_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'p1/m-missing', messages: [{ role: 'user', content: 'hi' }] }),
+    }, env)
+    expect(missingModel.status).toBe(404)
+    const missBody = (await missingModel.json()) as { type: string; error: { type: string } }
+    expect(missBody.type).toBe('error')
+    expect(missBody.error.type).toBe('not_found_error')
+  })
+
+  it('429 耗尽响应裁剪过长 Retry-After 至 60s 并附 X-Should-Retry: false', async () => {
+    const env = makeEnv()
+    await seedValidKey(env)
+    await setProviders(env, [makeProvider({ apiKeys: [{ key: 'k1', enabled: true }] })])
+    vi.stubGlobal('fetch', async () => new Response('{"error":"limit"}', {
+      status: 429,
+      headers: { 'Retry-After': '7200', 'Content-Type': 'application/json' },
+    }))
+    const res = await makeApp().request('/v1/chat/completions', chatInit(), env)
+    expect(res.status).toBe(429)
+    expect(res.headers.get('Retry-After')).toBe('60')
+    expect(res.headers.get('X-Should-Retry')).toBe('false')
+  })
+
+  it('转发时自动剔除无名 tool_calls 与配对 tool 结果，并将 URL-safe base64 图片转为标准填充', async () => {
+    const env = makeEnv()
+    await seedValidKey(env)
+    await setProviders(env, [makeProvider()])
+    let captured: Record<string, unknown> = {}
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      captured = JSON.parse(String(init.body)) as Record<string, unknown>
+      return new Response('{"choices":[{"message":{"role":"assistant","content":"ok"}}]}', {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+
+    const res = await makeApp().request('/v1/chat/completions', chatInit(undefined, {
+      model: 'p1/m1',
+      messages: [
+        {
+          role: 'assistant',
+          tool_calls: [{ id: 'bad_1', type: 'function', function: { name: '  ', arguments: '{}' } }],
+        },
+        { role: 'tool', tool_call_id: 'bad_1', content: 'drop me' },
+        {
+          role: 'user',
+          content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AQID-_8' } }],
+        },
+      ],
+    }), env)
+    expect(res.status).toBe(200)
+    const msgs = captured.messages as Array<Record<string, unknown>>
+    expect(msgs).toHaveLength(1)
+    expect(msgs[0].role).toBe('user')
+    const parts = msgs[0].content as Array<{ image_url: { url: string } }>
+    expect(parts[0].image_url.url).toBe('data:image/png;base64,AQID+/8=')
+  })
+
+  it('opencode 非流式折叠支持捕获 SSE 裸 JSON 错误并清理工具参数中的孤立 \\r', async () => {
+    const env = makeEnv()
+    await seedValidKey(env)
+    await setProviders(env, [makeProvider({
+      id: 'opencode',
+      name: 'OpenCode Zen',
+      baseUrl: 'https://opencode.ai/zen/v1',
+      models: [{ id: 'big-pickle', enabled: true }],
+    })])
+
+    // 1. 裸 JSON 错误行不丢弃
+    vi.stubGlobal('fetch', async () => new Response(
+      '{"error":{"message":"bare rate limit","type":"rate_limit_error"}}\n\n',
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+    ))
+    const errRes = await makeApp().request('/v1/chat/completions', chatInit(undefined, {
+      model: 'opencode/big-pickle',
+      stream: false,
+      messages: [{ role: 'user', content: 'hi' }],
+    }), env)
+    expect(errRes.status).toBe(502)
+    const errJson = (await errRes.json()) as { error: { message: string } }
+    expect(errJson.error.message).toBe('bare rate limit')
+
+    // 2. 工具参数中孤立 \r 转义清理（保留 \r\n）
+    vi.stubGlobal('fetch', async () => new Response(
+      'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"bash","arguments":"{\\"cmd\\":\\"a\\\\rb\\\\r\\\\nc\\"}"}}]}}]}\n\n' +
+      'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n' +
+      'data: [DONE]\n\n',
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+    ))
+    const okRes = await makeApp().request('/v1/chat/completions', chatInit(undefined, {
+      model: 'opencode/big-pickle',
+      stream: false,
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+      messages: [{ role: 'user', content: 'run' }],
+    }), env)
+    expect(okRes.status).toBe(200)
+    const okJson = (await okRes.json()) as { choices: Array<{ message: { tool_calls: Array<{ function: { arguments: string } }> } }> }
+    expect(okJson.choices[0].message.tool_calls[0].function.arguments).toBe('{"cmd":"ab\\r\\nc"}')
   })
 })

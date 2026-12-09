@@ -8,7 +8,7 @@ import { getCookie } from 'hono/cookie'
 import type { Env } from './types'
 import { CSS_CONTENT } from './pages.css'
 import { adminAuthMiddleware, proxyKeyAuthMiddleware, handleLogin, handleLogout } from './auth'
-import { handleProxy, handleModels } from './proxy'
+import { handleProxy, handleModels, handleModelById } from './proxy'
 import {
   handleStatus,
   handleGetProviders,
@@ -115,6 +115,7 @@ app.patch('/admin/api/proxy-keys/:id', handleUpdateProxyKey)
 // ===== API 转发路由（需转发 Key 验证） =====
 app.use('/v1/*', proxyKeyAuthMiddleware)
 app.get('/v1/models', handleModels)
+app.get('/v1/models/*', handleModelById)
 app.all('/v1/*', handleProxy)
 
 // ===== 404 处理 =====

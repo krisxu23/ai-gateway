@@ -1,6 +1,10 @@
 export interface Model {
   id: string
   enabled: boolean
+  contextWindow?: number
+  maxOutput?: number
+  vision?: boolean
+  reasoning?: boolean
 }
 
 export interface ApiKeyEntry {

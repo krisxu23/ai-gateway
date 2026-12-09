@@ -2,6 +2,7 @@ import { Context, Next } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import { createSession, getSession, deleteSession, validateProxyKey } from './storage'
 import { SESSION_TTL } from './config'
+import { protocolError } from './http'
 import type { Env } from './types'
 
 /** SHA-256 哈希 */
@@ -193,18 +194,20 @@ export async function handleLogout(c: Context<{ Bindings: Env }>) {
 /** 转发 API Key 验证中间件 */
 export async function proxyKeyAuthMiddleware(c: Context<{ Bindings: Env }>, next: Next) {
   const authHeader = c.req.header('Authorization')
-  // RFC 6750 的 scheme 大小写不敏感；空 token 交给 validateProxyKey 判否
-  const token = authHeader && /^bearer\s+(.+)$/i.exec(authHeader)?.[1]
+  // RFC 6750 的 scheme 大小写不敏感；兼容 Anthropic x-api-key 与 Gemini x-goog-api-key
+  const bearerToken = authHeader && /^bearer\s+(.+)$/i.exec(authHeader)?.[1]
+  const token = bearerToken || c.req.header('x-api-key')?.trim() || c.req.header('x-goog-api-key')?.trim()
   if (!token) {
-    return c.json({
-      error: { message: '缺少或无效的 Authorization 头，格式: Bearer sk_cf_*', type: 'authentication_error' },
-    }, 401)
+    return protocolError(
+      c,
+      401,
+      '缺少或无效的 Authorization 头，格式: Bearer sk_cf_*',
+      'authentication_error'
+    )
   }
   const isValid = await validateProxyKey(c.env, token)
   if (!isValid) {
-    return c.json({
-      error: { message: 'API Key 无效或已禁用', type: 'authentication_error' },
-    }, 401)
+    return protocolError(c, 401, 'API Key 无效或已禁用', 'authentication_error')
   }
 
   return next()
